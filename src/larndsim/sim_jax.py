@@ -5,6 +5,7 @@ import numpy as np
 from numpy.lib import recfunctions as rfn
 from functools import partial
 import logging
+import os
 # from jax.experimental import checkify
 
 # from larndsim.consts_jax import consts
@@ -19,6 +20,31 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
 size_history_dict = {}
+
+# Speed flags ported from dedx_soft_barrier (ab27ba1 / 19d2bb3). DEFAULT OFF here: unset = the loss_dQdx code path.
+# LARND_UNIQUE_BUCKET=1 (BITWISE): simulate_wfs built unique_pixels with the eager dynamic-shape jnp.unique / append / pad /
+#   sort / boolean .at[~mask] chain, whose shapes change from iteration to iteration as the tracks move, so these ops are
+#   re-traced, re-lowered and looked up in the compilation caches on every step (~28% of the host time of a fit on
+#   soft_barrier). Now: count the distinct pixels (the same one device->host sync the dynamic unique needed), then
+#   unique with a STATIC size equal to the same pad_size() the old path used, and jnp.where instead of the boolean
+#   scatter. Same array after the sort (the -1 fill first, then the sorted ids); the ops only change shape when the
+#   pad_size bucket changes.
+_UNIQUE_BUCKET = os.environ.get('LARND_UNIQUE_BUCKET', '0') == '1'
+# LARND_SEARCH_UNROLLED=1 (BITWISE): the two pixel-renumbering searchsorted calls use method='scan_unrolled' (fixed-depth
+#   binary search) instead of method='sort' (sort of the concatenated arrays). Integer results identical by definition
+#   (leftmost insertion index). soft_barrier on A100: 12.0 -> 0.55 ms per call, compile 2.1-2.7 -> 0.16 s per bucket.
+_SEARCH_METHOD = 'scan_unrolled' if os.environ.get('LARND_SEARCH_UNROLLED', '0') == '1' else 'sort'
+
+
+@jit
+def _n_unique(x):
+    s = jnp.sort(x)
+    return 1 + jnp.sum(s[1:] != s[:-1])
+
+
+@partial(jit, static_argnums=1)
+def _unique_static(x, size):
+    return jnp.unique(x, size=size, fill_value=-1)
 
 def load_data(fname, invert_xz=True):
     import h5py
@@ -149,7 +175,7 @@ def simulate_signals(params, unique_pixels, pixels, t0_after_diff, response_temp
     sig_len = params.signal_length
 
     # --- 1. PREPARE MAIN PIXEL DATA (DIFFERENTIABLE TIME SHIFT) ---
-    pix_renum = jnp.searchsorted(unique_pixels, pixels.ravel(), method='sort')
+    pix_renum = jnp.searchsorted(unique_pixels, pixels.ravel(), method=_SEARCH_METHOD)
     mask = (unique_pixels[pix_renum] == pixels.ravel())
     pix_renum = jnp.where(mask, pix_renum, -1) #Maybe a bit ugly but out of range indices should be properly ignored by jax in the sum
 
@@ -714,15 +740,25 @@ def simulate_wfs(params, response_template, tracks, fields):
     ################################################
 
     #Sorting the pixels and getting the unique ones
-    unique_pixels = jnp.unique(main_pixels.ravel())
-    unique_pixels = jnp.append(unique_pixels, -1)
-    padded_unique = pad_size(unique_pixels.shape[0], "unique_pixels", 0.2)
+    if _UNIQUE_BUCKET:
+        # LARND_UNIQUE_BUCKET: same padded size as the dynamic path below (n distinct ids + the appended -1, through the
+        # same pad_size call, so size_history_dict evolves identically), static-size unique => same sorted array.
+        _n = int(_n_unique(main_pixels.ravel()))
+        padded_unique = pad_size(_n + 1, "unique_pixels", 0.2)
+        unique_pixels = jnp.sort(_unique_static(main_pixels.ravel(), int(padded_unique)))
+    else:
+        unique_pixels = jnp.unique(main_pixels.ravel())
+        unique_pixels = jnp.append(unique_pixels, -1)
+        padded_unique = pad_size(unique_pixels.shape[0], "unique_pixels", 0.2)
 
-    unique_pixels = jnp.sort(jnp.pad(unique_pixels, (0, padded_unique - unique_pixels.shape[0]), mode='constant', constant_values=-1))
-    pix_renumbering_neigh= jnp.searchsorted(unique_pixels, pIDs_neigh.ravel(), method='sort')
+        unique_pixels = jnp.sort(jnp.pad(unique_pixels, (0, padded_unique - unique_pixels.shape[0]), mode='constant', constant_values=-1))
+    pix_renumbering_neigh= jnp.searchsorted(unique_pixels, pIDs_neigh.ravel(), method=_SEARCH_METHOD)
 
     mask = (pix_renumbering_neigh < unique_pixels.size) & (unique_pixels[pix_renumbering_neigh] == pIDs_neigh.ravel())
-    pix_renumbering_neigh = pix_renumbering_neigh.at[~mask].set(0) #ASSUMES THAT THERE IS ALWAYS A -1 PIXID
+    if _UNIQUE_BUCKET:
+        pix_renumbering_neigh = jnp.where(mask, pix_renumbering_neigh, 0)   # = .at[~mask].set(0), without a boolean scatter
+    else:
+        pix_renumbering_neigh = pix_renumbering_neigh.at[~mask].set(0) #ASSUMES THAT THERE IS ALWAYS A -1 PIXID
     # mask_indices = jnp.nonzero(mask)[0]
     # padded_size = pad_size(mask_indices.shape[0], "pix_renumbering", 0.2)
     # mask_indices = jnp.pad(mask_indices, (0, padded_mask - mask_indices.shape[0]), mode='constant', constant_values=-1)

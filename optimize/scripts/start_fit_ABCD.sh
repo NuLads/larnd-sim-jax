@@ -20,16 +20,19 @@
 # --- CONFIGURATION SELECTION ---
 # Example format: A1-B1-C1-D1
 # Change this variable or pass it as an argument
-CONFIG="A2-B5-C2-D10"
+CONFIG="${CONFIG:-A2-B5-C2-D10}"
 
 if [ -z "$SLURM_ARRAY_TASK_ID" ]; then
     SLURM_ARRAY_TASK_ID=1
 fi
 
-TARGET_SEED=$SLURM_ARRAY_TASK_ID
+# Optional overrides (used by optimize/scripts/speedtest_ABCD.sh; unset = the production values below).
+TARGET_SEED=${TARGET_SEED_OVERRIDE:-$SLURM_ARRAY_TASK_ID}
 BATCH_SIZE=200
-MAX_NBATCH=500
-ITERATIONS=15000
+MAX_NBATCH=${MAX_NBATCH_OVERRIDE:-500}
+ITERATIONS=${ITERATIONS_OVERRIDE:-15000}
+TEST_NAME=${TEST_NAME_OVERRIDE:-fit_noise}
+LABEL_SUFFIX=${LABEL_SUFFIX:-}
 MAX_CLIP_NORM_VAL=1
 DATA_SEED=1
 #LOSS=mse_adc 
@@ -375,12 +378,13 @@ case "$OPTIMIZER_FN" in
 esac
 
 # Generate Label
-LABEL="${CONFIG}_4par_${B_LABEL}_${DX_LABEL}_${D_LABEL}_tgtsimsd_${SEED_STRATEGY}_nneigh${N_NEIGH}_${MODE}_sigL${SIGNAL_LENGTH}_gradclip${MAX_CLIP_NORM_VAL}_bt${BATCH_SIZE}_nbt${MAX_NBATCH}_dtsd${DATA_SEED}_${_OPT_TAG}_${LOSS}_${NORM}_tgtsd${TARGET_SEED}"
+LABEL="${CONFIG}_4par_${B_LABEL}_${DX_LABEL}_${D_LABEL}_tgtsimsd_${SEED_STRATEGY}_nneigh${N_NEIGH}_${MODE}_sigL${SIGNAL_LENGTH}_gradclip${MAX_CLIP_NORM_VAL}_bt${BATCH_SIZE}_nbt${MAX_NBATCH}_dtsd${DATA_SEED}_${_OPT_TAG}_${LOSS}_${NORM}_tgtsd${TARGET_SEED}${LABEL_SUFFIX}"
 
 SIF_FILE=/sdf/group/neutrino/pgranger/larnd-sim-jax.sif
 
 echo "Running Configuration: $CONFIG"
 echo "Label: $LABEL"
+echo "Speed flags: $(env | grep '^LARND_' | sort | tr '\n' ' ')"
 
 apptainer exec --nv -B /sdf,/fs,/sdf/scratch,/lscratch ${SIF_FILE} /bin/bash -c "
 pip3 install .; \
@@ -397,7 +401,7 @@ python3 -m optimize.example_run \
     --min_abs_segz_sel 15. \
     --data_seed ${DATA_SEED} \
     --out_label ${LABEL} \
-    --test_name fit_noise \
+    --test_name ${TEST_NAME} \
     --seed ${TARGET_SEED} \
     --optimizer_fn ${OPTIMIZER_FN} \
     --iterations ${ITERATIONS} \

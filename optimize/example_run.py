@@ -9,7 +9,104 @@ import sys, os
 import traceback
 import json
 import cProfile
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Speed flags ported from dedx_soft_barrier (commits ab27ba1 / e460ea5, review_2026_09/REVIEW.md rounds 3-5).
+# ALL DEFAULT OFF here, so a run without the LARND_* variables below is exactly the loss_dQdx code path (A/B baseline).
+# They must be decided before jax is imported, hence at the top of this module.
+#
+# LARND_JAX_PERSISTENT_CACHE  (default off): on-disk JAX compilation cache.
+#   =job    : a per-job dir under $LARND_JAX_CACHE_ROOT (default /sdf/scratch/neutrino/$USER/jax_job_cache), deleted at
+#             exit; leftovers of killed jobs older than 2 days are swept. The eager loss re-traces every iteration and the
+#             grad-transformed inner jits get new jaxprs, so the in-memory cache misses on batch revisits; the disk cache
+#             (keyed by HLO hash) serves them. soft_barrier measured 13 -> 4.6 s/it with it.
+#   =shared : use JAX_COMPILATION_CACHE_DIR as given (refused under /sdf/group, where a shared cache once grew to 2 TB).
+# LARND_JAX_LRU=N            (default off = JAX's own 2048): size of JAX's in-memory weakref_lru_cache caches, set by an
+#   import hook that rewrites the maxsize default of jax._src.util while it is imported (site-packages untouched).
+#   soft_barrier: 32768 fits a 100-batch fit's working set (~25-30 k entries) -> 0.50x step time; 8192 was WORSE than the
+#   default (a cache that is too small thrashes, and misses cost more the more entries are kept). Costs host RSS.
+# LARND_MLIR_SHARED_CTX       (default: on iff LARND_JAX_LRU > 2048): one MLIR context per thread for all lowerings
+#   instead of one per lowering. Same lowered IR, identical results; cuts host RSS (~28 -> ~7 GB) and the epoch-1
+#   compile cost that a large LRU otherwise brings.
+# ---------------------------------------------------------------------------------------------------------------------
+_JAX_CACHE_MODE = os.environ.get('LARND_JAX_PERSISTENT_CACHE', 'off')
+_JAX_CACHE_DIR_REQUESTED = os.environ.get('JAX_COMPILATION_CACHE_DIR', '')
+_JAX_CACHE_DIR = ''
+if _JAX_CACHE_MODE == 'shared':
+    if _JAX_CACHE_DIR_REQUESTED and not _JAX_CACHE_DIR_REQUESTED.startswith('/sdf/group'):
+        _JAX_CACHE_DIR = _JAX_CACHE_DIR_REQUESTED
+    else:
+        print("[LARND_JAX_PERSISTENT_CACHE] =shared needs JAX_COMPILATION_CACHE_DIR outside /sdf/group; using a per-job "
+              "cache instead", file=sys.stderr, flush=True)
+        _JAX_CACHE_MODE = 'job'
+if _JAX_CACHE_MODE == 'job':
+    import shutil, time, atexit, signal
+    _root = os.environ.get('LARND_JAX_CACHE_ROOT', '') or os.path.join(
+        '/sdf/scratch/neutrino', os.environ.get('USER', 'unknown'), 'jax_job_cache')
+    _tag = '_'.join(x for x in (os.environ.get('SLURM_JOB_ID'), os.environ.get('SLURM_ARRAY_TASK_ID')) if x)
+    _JAX_CACHE_DIR = os.path.join(_root, f"{_tag or 'local'}_{os.getpid()}")
+    try:
+        os.makedirs(_JAX_CACHE_DIR, exist_ok=True)
+        for _d in os.listdir(_root):                                  # sweep leftovers of killed jobs
+            _p = os.path.join(_root, _d)
+            if _p != _JAX_CACHE_DIR and time.time() - os.path.getmtime(_p) > 2 * 86400:
+                shutil.rmtree(_p, ignore_errors=True)
+        atexit.register(shutil.rmtree, _JAX_CACHE_DIR, True)
+        # SLURM sends SIGTERM at the time limit; turn it into a normal exit so atexit still runs
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    except OSError as _e:
+        print(f"[LARND_JAX_PERSISTENT_CACHE] cannot use {_JAX_CACHE_DIR} ({_e}); cache disabled", file=sys.stderr, flush=True)
+        _JAX_CACHE_DIR = ''
+if _JAX_CACHE_DIR:
+    os.environ['JAX_COMPILATION_CACHE_DIR'] = _JAX_CACHE_DIR
+    print(f"[LARND_JAX_PERSISTENT_CACHE] mode={_JAX_CACHE_MODE} dir={_JAX_CACHE_DIR}", file=sys.stderr, flush=True)
+
+_JAX_LRU = int(os.environ.get('LARND_JAX_LRU', '0') or 0)
+if _JAX_LRU:
+    import importlib.abc, importlib.machinery
+    if 'jax' in sys.modules:
+        raise RuntimeError('LARND_JAX_LRU: jax was imported before optimize.example_run; the cache size cannot be set')
+    _LRU_OLD = 'def weakref_lru_cache(call: Callable, maxsize=2048,'
+
+    class _LRULoader(importlib.abc.Loader):
+        def __init__(self, origin): self.origin = origin
+        def create_module(self, spec): return None
+        def exec_module(self, module):
+            src = open(self.origin).read()
+            if src.count(_LRU_OLD) != 1:
+                raise RuntimeError('LARND_JAX_LRU: jax._src.util changed, the patch does not apply')
+            exec(compile(src.replace(_LRU_OLD, f'def weakref_lru_cache(call: Callable, maxsize={_JAX_LRU},'),
+                         self.origin, 'exec'), module.__dict__)
+            print(f'[LARND_JAX_LRU] jax weakref_lru_cache default maxsize 2048 -> {_JAX_LRU}', file=sys.stderr, flush=True)
+
+    class _LRUFinder(importlib.abc.MetaPathFinder):
+        def find_spec(self, name, path, target=None):
+            if name != 'jax._src.util': return None
+            spec = importlib.machinery.PathFinder.find_spec(name, path)
+            if spec is not None: spec.loader = _LRULoader(spec.origin)
+            return spec
+    sys.meta_path.insert(0, _LRUFinder())
+
 import jax
+
+if _JAX_CACHE_DIR:
+    jax.config.update('jax_compilation_cache_dir', _JAX_CACHE_DIR)
+    # persist ALL kernels (JAX's default skips those compiling in < 1 s, i.e. most of the small sim kernels)
+    jax.config.update('jax_persistent_cache_min_compile_time_secs', 0.0)
+
+if os.environ.get('LARND_MLIR_SHARED_CTX', '1' if _JAX_LRU > 2048 else '0') == '1':
+    import threading as _threading
+    from jax._src.interpreters import mlir as _jax_mlir
+    _make_ir_context_orig = _jax_mlir.make_ir_context
+    _mlir_tls = _threading.local()
+
+    def _make_ir_context_shared():
+        ctx = getattr(_mlir_tls, 'ctx', None)
+        if ctx is None:
+            ctx = _mlir_tls.ctx = _make_ir_context_orig()
+        return ctx
+    _jax_mlir.make_ir_context = _make_ir_context_shared
+    print('[LARND_MLIR_SHARED_CTX] one MLIR context per thread for all lowerings', file=sys.stderr, flush=True)
 
 from .fit_params import GradientDescentFitter, LikelihoodProfiler, MinuitFitter, HessianCalculator
 from .dataio import TgtTracksDataset, TracksDataset, DataLoader
