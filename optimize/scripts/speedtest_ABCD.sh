@@ -32,6 +32,8 @@ export ITERATIONS_OVERRIDE=${SPEED_ITERATIONS:-600}
 export MAX_NBATCH_OVERRIDE=${SPEED_NBATCH:-100}
 export TARGET_SEED_OVERRIDE=1
 export TEST_NAME_OVERRIDE=fit_speedtest
+# start_fit_ABCD.sh now defaults to the base tree's CONFIG (A8-B6-C2-D10); keep the speed benchmark on A2-B5.
+export CONFIG=${CONFIG:-A2-B5-C2-D10}
 
 # start from a clean flag set so that nothing inherited from the submitting shell leaks into an arm
 for v in $(env | grep -o '^LARND_[A-Z0-9_]*'); do unset "$v"; done

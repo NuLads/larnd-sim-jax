@@ -14,13 +14,29 @@
 #SBATCH --cpus-per-task=2
 #SBATCH --mem-per-cpu=32g
 #SBATCH --gpus-per-node=a100:1
-#SBATCH --time=18:00:00
+#SBATCH --time=24:00:00
 #SBATCH --array=1,2,3,4,5
+# Default submission = arm-0 (no LARND_* speed flags). The guard below checks
+# whether LABEL_SUFFIX is set; setting it here via --export forces arm-0 and
+# tags the output pickles with "_arm0" so they don't collide with arm-4 pkls.
+#
+# To submit arm-4 (full speedups) instead, override on the CLI:
+#     sbatch --export=ALL optimize/scripts/start_fit_ABCD.sh
+# (CLI --export replaces the directive below; without LABEL_SUFFIX in the env,
+# the guard falls through and exports all four LARND_* flags.)
+#SBATCH --export=ALL,LABEL_SUFFIX=_arm0
+
+if [ -z "${LABEL_SUFFIX+x}" ]; then
+    export LARND_JAX_PERSISTENT_CACHE=job
+    export LARND_UNIQUE_BUCKET=1
+    export LARND_SEARCH_UNROLLED=1
+    export LARND_JAX_LRU=65536
+fi
 
 # --- CONFIGURATION SELECTION ---
 # Example format: A1-B1-C1-D1
 # Change this variable or pass it as an argument
-CONFIG="${CONFIG:-A2-B5-C2-D10}"
+CONFIG="${CONFIG:-A8-B6-C2-D10}"
 
 if [ -z "$SLURM_ARRAY_TASK_ID" ]; then
     SLURM_ARRAY_TASK_ID=1
@@ -29,10 +45,13 @@ fi
 # Optional overrides (used by optimize/scripts/speedtest_ABCD.sh; unset = the production values below).
 TARGET_SEED=${TARGET_SEED_OVERRIDE:-$SLURM_ARRAY_TASK_ID}
 BATCH_SIZE=200
-MAX_NBATCH=${MAX_NBATCH_OVERRIDE:-500}
+MAX_NBATCH=${MAX_NBATCH_OVERRIDE:-5000}
 ITERATIONS=${ITERATIONS_OVERRIDE:-15000}
 TEST_NAME=${TEST_NAME_OVERRIDE:-fit_noise}
 LABEL_SUFFIX=${LABEL_SUFFIX:-}
+# RUN_TAG: free-form tag appended to the output label to keep test campaigns apart
+# (unlike LABEL_SUFFIX, setting it does not switch the LARND_* speed flags off).
+RUN_TAG=${RUN_TAG:-}
 MAX_CLIP_NORM_VAL=1
 DATA_SEED=1
 #LOSS=mse_adc 
@@ -71,6 +90,21 @@ elif [ "$CONF_A" == "A6" ]; then
     INPUT_FILE_TGT=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_3407823/job_27035649_0001/output_27035649_0001-edepsim_lbl_trklen2cm_containment2cm_costheta0.966.h5
     CHOP_FLAG="--no_chop" # No --no_chop for A3
     DX_LABEL="stopmu_dx0.01"
+# A8 / A9: identical to A2 EXCEPT the truth target is pre-restricted to the
+# event list of the matching reco (B6 piecewise / B7 kalman). Note that A2
+# already works equivalently at runtime because dataio.py filters target rows
+# to sim's event list — these are mainly for cleaner output labels and a
+# ~5x faster target-dataset init pass. Pair A8 with B6 and A9 with B7.
+#   A8-B6: 9,135 proton tracks (piecewise survivors)
+#   A9-B7: 13,394 proton tracks (kalman survivors)
+elif [ "$CONF_A" == "A8" ]; then
+    INPUT_FILE_TGT=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_range_0.05cm_match_piecewise.h5
+    CHOP_FLAG="--no_chop"
+    DX_LABEL="stopp_dx0.01_pwl9k"
+elif [ "$CONF_A" == "A9" ]; then
+    INPUT_FILE_TGT=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_range_0.05cm_match_kalman.h5
+    CHOP_FLAG="--no_chop"
+    DX_LABEL="stopp_dx0.01_kal13k"
 fi
 
 # B: SIM Input File
@@ -101,7 +135,23 @@ elif [ "$CONF_A" == "A2" ]; then
     elif [ "$CONF_B" == "B5" ]; then
 	    INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_max_evt_37815_reco_pos_dE_seg_step_0.01cm_range_0.05cm.h5
         USE_DENSITY_FLAG="--use_dedx_density"
-        B_LABEL="reco_pos_dE_density_no_diffusion_par_lr2"
+        B_LABEL="reco_pos_dE_density"
+    elif [ "$CONF_B" == "B6" ]; then
+        # Piecewise-linear-break reco (reco/piecewise/, MIN_HITS_PER_SEGMENT=3).
+        # ~13.4k tracks (after filtering 189 events absent from truth), length bias
+        # +0.05 ± 0.31 cm vs truth (essentially unbiased).
+        # Filtered via reco.analysis.filter_to_truth to match target event_ids.
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_piecewise_seg_step_0.01cm_range_0.05cm_filtered.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_piecewise_dEdensity"
+    elif [ "$CONF_B" == "B7" ]; then
+        # Kalman-smoother reco (reco/kalman/, advective RTS filter with MS process noise).
+        # ~13.4k tracks (after filtering 189 events absent from truth), length bias
+        # −0.34 ± 0.34 cm vs truth (systematically short by ~6%).
+        # Filtered via reco.analysis.filter_to_truth to match target event_ids.
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_kalman_seg_step_0.01cm_range_0.05cm_filtered.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_kalman_dEdensity"
     fi
 elif [ "$CONF_A" == "A3" ]; then
     if [ "$CONF_B" == "B1" ]; then
@@ -141,6 +191,19 @@ elif [ "$CONF_A" == "A6" ]; then
         USE_DENSITY_FLAG="--use_dedx_density"
         B_LABEL="dE_density"
     fi
+# A8 and A9 reuse A2's SIM-input logic (only the pre-restricted truth target differs).
+elif [ "$CONF_A" == "A8" ]; then
+    if [ "$CONF_B" == "B6" ]; then
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_piecewise_seg_step_0.01cm_range_0.05cm_filtered.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_piecewise_dEdensity"
+    fi
+elif [ "$CONF_A" == "A9" ]; then
+    if [ "$CONF_B" == "B7" ]; then
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_kalman_seg_step_0.01cm_range_0.05cm_filtered.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_kalman_dEdensity"
+    fi
 fi
 
 
@@ -164,6 +227,12 @@ elif [ "$CONF_C" == "C2" ]; then
     	PARAMS=optimize/scripts/param_list_main_reco.yaml
 	LR_LABEL="1"
     elif [ "$CONF_B" == "B5" ]; then
+    	PARAMS=optimize/scripts/param_list_main_reco.yaml
+	LR_LABEL="1"
+    elif [ "$CONF_B" == "B6" ]; then
+    	PARAMS=optimize/scripts/param_list_main_reco.yaml
+	LR_LABEL="1"
+    elif [ "$CONF_B" == "B7" ]; then
     	PARAMS=optimize/scripts/param_list_main_reco.yaml
 	LR_LABEL="1"
     fi
@@ -241,7 +310,14 @@ elif [ "$CONF_D" == "D10" ]; then
         D10_INCLUDE_Q="true"
         D10_SIGMA_Q="5.0"
         D10_ALPHA_MODE="per_track"
-        D10_ALPHA_PRIOR="0.2"
+        # σ=0.10: cross-target compromise from the 2-D (lifetime × Ab) α scans.
+        # Nominal target needs σ ≥ 0.10 (tight σ grid-pins τ ~6 bins low — α hits
+        # the (0.1, 10) clip), seed-4-like off-nominal targets prefer σ ≈ 0.05
+        # (bias +0.6% at σ=0.05 vs −12% at σ=0.20). σ=0.10 keeps both within
+        # ~1.5 τ-bins of truth. See reports/scan2d__…_2Dab{,S4}_…ls0p{01,02,05,1,2}.
+        D10_ALPHA_PRIOR="0.10"
+        # D10_ALPHA_PRIOR="0.05"  # best mean τ bias (0%) but ±18% spread, fails nominal 2-D scan
+        # D10_ALPHA_PRIOR="0.2"   # safe at nominal, −20% τ bias on off-nominal targets
     elif [ "$D10_PRESET" = "default" ]; then
         D10_INCLUDE_Q="true"
         D10_SIGMA_Q="3.0"
@@ -364,7 +440,7 @@ PARAMS=optimize/scripts/param_list_${CONFIG}.yaml
 #                     for 6-10 physics params with strong parameter
 #                     correlations. Requires with_hess=True → K× extra
 #                     memory for the Hessian pass.
-OPTIMIZER_FN="NatGrad"
+OPTIMIZER_FN="PreAdam"
 
 # LR-label / tag in filename for optimizer choice — kept short so pickle
 # labels stay under the OS filename limit.
@@ -377,16 +453,43 @@ case "$OPTIMIZER_FN" in
     *) echo "ERROR: unknown OPTIMIZER_FN=$OPTIMIZER_FN"; exit 3;;
 esac
 
-# Generate Label
-LABEL="${CONFIG}_4par_${B_LABEL}_${DX_LABEL}_${D_LABEL}_tgtsimsd_${SEED_STRATEGY}_nneigh${N_NEIGH}_${MODE}_sigL${SIGNAL_LENGTH}_gradclip${MAX_CLIP_NORM_VAL}_bt${BATCH_SIZE}_nbt${MAX_NBATCH}_dtsd${DATA_SEED}_${_OPT_TAG}_${LOSS}_${NORM}_tgtsd${TARGET_SEED}${LABEL_SUFFIX}"
+# ---------- Target dEdx pipeline (closure-test override) ----------
+# Default: original per-segment dEdx (use_dedx_density=False, histogram).
+# Flip to "1" + "flow" for a sim-vs-sim closure test — then target uses the
+# same flow density as the sim and any residual τ bias is NOT a pipeline systematic.
+TGT_USE_DEDX_DENSITY="${TGT_USE_DEDX_DENSITY:-1}"      # "0" | "1"
+TGT_DEDX_DENSITY_MODE="${TGT_DEDX_DENSITY_MODE:-flow}"  # "histogram" | "flow"
+
+# Label tag — makes closure-test outputs distinguishable from production fits
+# at every file level (pickle name, report dir, vault mirror).
+#   production fit:   _tgtorig    (use_dedx_density=False, histogram)
+#   closure fit:      _tgtflow    (use_dedx_density=True,  flow)
+#   closure (hist):   _tgtdhist   (use_dedx_density=True,  histogram) — rare
+if [ "$TGT_USE_DEDX_DENSITY" = "0" ]; then
+    _TGT_TAG="tgtorig"
+else
+    case "$TGT_DEDX_DENSITY_MODE" in
+        flow)      _TGT_TAG="tgtflow";;
+        histogram) _TGT_TAG="tgtdhist";;
+        *)         _TGT_TAG="tgt${TGT_DEDX_DENSITY_MODE}";;
+    esac
+fi
+
+# Generate Label — _TGT_TAG slots in alongside the other pipeline tags so it is
+# visible to `make_run_report.py` and when grepping/listing output pickles.
+LABEL="${CONFIG}_4par_${B_LABEL}_${DX_LABEL}_${D_LABEL}_tgtsimsd_${SEED_STRATEGY}_${_TGT_TAG}_nneigh${N_NEIGH}_${MODE}_sigL${SIGNAL_LENGTH}_gradclip${MAX_CLIP_NORM_VAL}_bt${BATCH_SIZE}_nbt${MAX_NBATCH}_dtsd${DATA_SEED}_${_OPT_TAG}_${LOSS}_${NORM}_tgtsd${TARGET_SEED}${LABEL_SUFFIX}${RUN_TAG}"
 
 SIF_FILE=/sdf/group/neutrino/pgranger/larnd-sim-jax.sif
 
 echo "Running Configuration: $CONFIG"
+echo "Target dEdx: use_dedx_density=${TGT_USE_DEDX_DENSITY}, mode=${TGT_DEDX_DENSITY_MODE}  (tag: ${_TGT_TAG})"
 echo "Label: $LABEL"
 echo "Speed flags: $(env | grep '^LARND_' | sort | tr '\n' ' ')"
 
-apptainer exec --nv -B /sdf,/fs,/sdf/scratch,/lscratch ${SIF_FILE} /bin/bash -c "
+apptainer exec --nv -B /sdf,/fs,/sdf/scratch,/lscratch \
+    --env TGT_USE_DEDX_DENSITY=${TGT_USE_DEDX_DENSITY} \
+    --env TGT_DEDX_DENSITY_MODE=${TGT_DEDX_DENSITY_MODE} \
+    ${SIF_FILE} /bin/bash -c "
 pip3 install .; \
 python3 -m optimize.example_run \
     --data_sz -1 \
