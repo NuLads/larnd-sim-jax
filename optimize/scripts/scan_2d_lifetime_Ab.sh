@@ -18,8 +18,8 @@
 
 #SBATCH --partition=ampere
 ##SBATCH --account=mli:nu-ml-dev
-#SBATCH --account=mli:cider-ml
-##SBATCH --account=neutrino:dune-ml
+##SBATCH --account=mli:cider-ml
+#SBATCH --account=neutrino:dune-ml
 #SBATCH --job-name=diffsim_2d
 #SBATCH --output=logs/scan/2d_lifetime_Ab-%A_%a.out
 #SBATCH --ntasks=1
@@ -29,8 +29,7 @@
 #SBATCH --exclude=sdfampere024,sdfampere038,sdfampere002
 #SBATCH --requeue
 #SBATCH --time=4:00:00
-#SBATCH --array=4-10
-##SBATCH --array=0-10
+#SBATCH --array=0-10
 
 # ---------- 2-D grid definition ----------
 
@@ -74,7 +73,8 @@ FLOW_EXPECTATION_MODE=sample
 D10_INCLUDE_Q="true"
 D10_SIGMA_Q="5.0"
 D10_ALPHA_MODE="per_track"
-D10_ALPHA_PRIOR="0.2"
+D10_ALPHA_PRIOR="0.1"
+# D10_ALPHA_PRIOR="0.2"
 D10_METRIC="marginal_llhd"    # or "marginal_llhd_prod"
 
 # --- Shape penalty (per-track log(Q)-vs-drift-tick slope term) ---
@@ -92,7 +92,7 @@ case "$SLOPE_PENALTY_KIND" in
     between_track) SLOPE_PENALTY_SIGMA="$SLOPE_PENALTY_SIGMA_BT";;
     per_hit)       SLOPE_PENALTY_SIGMA="$SLOPE_PENALTY_SIGMA_PH";;
 esac
-SLOPE_PENALTY_WEIGHT="1.0"
+SLOPE_PENALTY_WEIGHT="0.0"
 SLOPE_PENALTY_DIAG="false"
 SLOPE_PENALTY_TICK_MIN="200"    # drop pixel-electronics ramp-up region
 
