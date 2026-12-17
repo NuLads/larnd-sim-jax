@@ -36,7 +36,12 @@ import matplotlib.pyplot as plt
 
 
 BASE = Path("/sdf/group/neutrino/cyifan/diff_sim_playground/larndsim_loss_dQdx")
-CONFIG_FILTER_DEFAULT = "A2-B5-C2-D10"
+# Substring filter applied during pickle discovery. Default is a regex that
+# matches every A2- or A8-prefixed config (A2/A8 are the stopping-proton
+# truth-target variants; A8 is the pre-restricted truth file paired with
+# B6/B7 piecewise/Kalman recos — see start_fit_ABCD.sh). B5 = straight-line
+# reco, B6 = piecewise, B7 = Kalman. Override via --config to narrow.
+CONFIG_FILTER_DEFAULT = "A[28]-"
 
 # Canonical physics-param order for panel layouts and tables. Matches the
 # 2×3 arrangement Ab, kb, eField / long_diff, tran_diff, lifetime.
@@ -62,6 +67,9 @@ def _ordered_params(params):
 # Fits:    history_iter{N}_{LABEL}.pkl   (label ends with _tgtsd{S})
 SCAN_RE = re.compile(r"^history_([A-Za-z_]+)_batch(\d+)_(.+)\.pkl$")
 FIT_RE  = re.compile(r"^history_iter(\d+)_(.+)\.pkl$")
+# Hessian pickles from HessianCalculator (fit_params.py) use `history_batch{N}_<LABEL>.pkl`
+# with no param-name prefix. Keep the batch index so we can pick the latest file per label.
+HESS_RE = re.compile(r"^history_batch(\d+)_(.+)\.pkl$")
 
 
 SHZ_RE = re.compile(r"_shz(m?\d+p\d+)")
@@ -74,9 +82,17 @@ LS_RE  = re.compile(r"_ls(\d+p\d+)")
 # scan script bakes into the label (via `_{marker}_`); values describe how to
 # parse the outer-axis value out of a filename and how to label it in plots.
 OUTER_AXIS_SPECS = {
-    "2Dsz": dict(name="shift_z",  unit="cm", regex=SHZ_RE, truth=0.0),
-    "2Dab": dict(name="Ab",       unit="",   regex=AB_RE,  truth=0.8),
-    "2Dkb": dict(name="kb",       unit="",   regex=KB_RE,  truth=0.0486),
+    "2Dsz":   dict(name="shift_z",  unit="cm", regex=SHZ_RE, truth=0.0),
+    "2Dab":   dict(name="Ab",       unit="",   regex=AB_RE,  truth=0.8),
+    "2Dkb":   dict(name="kb",       unit="",   regex=KB_RE,  truth=0.0486),
+    # Same outer axis as 2Dab (Ab from `_Ab...` tag) but the target is pinned to
+    # seed 4's random draw (Ab_tgt=0.877, lifetime_tgt=2963) — see
+    # scripts/scan_2d_lifetime_Ab_seed4.sh.
+    "2DabS4": dict(name="Ab",       unit="",   regex=AB_RE,  truth=0.877),
+    # Target pinned to nominal Ab=0.80, τ=1500 µs (within the new τ ∈ [200, 2500]
+    # range). Used for the α-prior σ re-scan after the range change — see
+    # scripts/scan_2d_lifetime_Ab_tgt1500.sh.
+    "2DabN1500": dict(name="Ab",    unit="",   regex=AB_RE,  truth=0.80),
 }
 
 
@@ -143,13 +159,17 @@ def _normalize_label(label):
     return label
 
 
-def discover(pickle_dirs, config_filter):
+def discover(pickle_dirs, config_filter, hess_dirs=()):
+    # Config filter is a regex (compiled with re.search). A plain substring
+    # like "A2-" also works because every alphanumeric is a literal regex.
+    cfg_rx = re.compile(config_filter)
     scan_groups = defaultdict(list)
     fit_groups = defaultdict(list)
+    hess_groups = defaultdict(list)
     for d in pickle_dirs:
         for f in glob.glob(str(Path(d) / "history_*.pkl")):
             bn = os.path.basename(f)
-            if config_filter not in bn:
+            if not cfg_rx.search(bn):
                 continue
             m = SCAN_RE.match(bn)
             if m:
@@ -164,7 +184,28 @@ def discover(pickle_dirs, config_filter):
                 label = _normalize_label(label)
                 fit_groups[fit_group_key(label)].append(
                     dict(path=f, kind="fit", iter=it, label=label))
-    return scan_groups, fit_groups
+    # Hessian pickles live in their own directory tree. Each HessianCalculator run
+    # overwrites the previous batch pickle, but SLURM job preemption / crashes can
+    # leave multiple batch pickles behind for one logical run. Group by the stripped
+    # label and keep only the highest-batch pickle per group.
+    for d in hess_dirs:
+        for f in glob.glob(str(Path(d) / "history_batch*.pkl")):
+            bn = os.path.basename(f)
+            if not cfg_rx.search(bn):
+                continue
+            m = HESS_RE.match(bn)
+            if not m:
+                continue
+            batch, label = int(m.group(1)), m.group(2)
+            label = _normalize_label(label)
+            hess_groups[label].append(
+                dict(path=f, kind="hess", batch=batch, label=label))
+    # Keep only the final-batch pickle per Hessian group — earlier files are stale
+    # intermediate dumps from `HessianCalculator.fit`.
+    for k in list(hess_groups.keys()):
+        hess_groups[k].sort(key=lambda e: e["batch"])
+        hess_groups[k] = hess_groups[k][-1:]
+    return scan_groups, fit_groups, hess_groups
 
 
 # --------------------------------------------------------------------------
@@ -821,6 +862,7 @@ def write_2d_scan_report(label, entries, out_dir):
     lines.append(f"| outer axis | {ax_name} ({stats['n_outer']} pts) |")
     lines.append(f"| inner axis | lifetime ({len(stats['pval'])} pts along `param_list` range) |")
     lines.append(f"| loss family | `{cfg.get('loss_fn', '?')}` / `{hp.get('metric')}` |")
+    lines.append(f"| optimizer | `{cfg.get('optimizer_fn', '?')}` |")
     lines.append(f"| probabilistic sim | {cfg.get('probabilistic_sim', '?')} |")
     lines.append(f"| batch (bt × nbt × iter) | {cfg.get('max_batch_len','?')} × "
                  f"{cfg.get('max_nbatch','?')} × {cfg.get('iterations','?')} |")
@@ -1185,6 +1227,7 @@ def write_sweep_report(sweep_label, points, out_dir):
     lines.append("|---|---|")
     lines.append(f"| **run type** | hyperparameter sweep over (σ_Q, α_prior) |")
     lines.append(f"| loss family | `{cfg.get('loss_fn', '?')}` / `{hp.get('metric')}` |")
+    lines.append(f"| optimizer | `{cfg.get('optimizer_fn', '?')}` |")
     lines.append(f"| probabilistic sim | {cfg.get('probabilistic_sim', '?')} |")
     lines.append(f"| batch (bt × nbt × iter) | {cfg.get('max_batch_len','?')} × "
                  f"{cfg.get('max_nbatch','?')} × {cfg.get('iterations','?')} |")
@@ -1283,6 +1326,7 @@ def write_scan_report(label, entries, out_dir):
     lines.append("|---|---|")
     lines.append(f"| **run type** | scan (`--fit_type scan`) |")
     lines.append(f"| loss family | `{cfg.get('loss_fn', '?')}` / `{hp.get('metric')}` |")
+    lines.append(f"| optimizer | `{cfg.get('optimizer_fn', '?')}` |")
     lines.append(f"| probabilistic sim | {cfg.get('probabilistic_sim', '?')} |")
     lines.append(f"| sim seed strategy | `{cfg.get('sim_seed_strategy', '?')}` |")
     lines.append(f"| batch (bt × nbt × iter) | {cfg.get('max_batch_len','?')} × "
@@ -1453,6 +1497,7 @@ def write_fit_report(label, entries, out_dir):
     lines.append("|---|---|")
     lines.append(f"| **run type** | fit (`--fit_type chain`) |")
     lines.append(f"| loss family | `{cfg.get('loss_fn', '?')}` / `{hp.get('metric')}` |")
+    lines.append(f"| optimizer | `{cfg.get('optimizer_fn', '?')}` |")
     lines.append(f"| probabilistic sim | {cfg.get('probabilistic_sim', '?')} |")
     lines.append(f"| sim seed strategy | `{cfg.get('sim_seed_strategy', '?')}` |")
     lines.append(f"| batch (bt × nbt × iter) | {cfg.get('max_batch_len','?')} × "
@@ -1558,6 +1603,707 @@ def write_fit_report(label, entries, out_dir):
 
 
 # --------------------------------------------------------------------------
+# Hessian report
+# --------------------------------------------------------------------------
+
+def _load_hessian_pickle(path):
+    """Load a HessianCalculator pickle. Returns a dict with:
+      params:   ordered param-name list (from config.param_list)
+      H_list:   (nbatch, K, K) numpy array of per-batch Hessians
+      g_list:   (nbatch, K)   per-batch gradients
+      losses:   (nbatch,)     per-batch loss values
+      map:      (K,)          evaluation point (fit MAP) — physical units
+      target:   (K,)          target truth per param — physical units
+      bias:     (K,)          map - target
+      cfg:      the argparse Namespace from config
+      aux_last: last per-batch aux dict if present
+    """
+    with open(path, "rb") as f:
+        r = pickle.load(f)
+    cfg = r.get("config")
+    params = list(getattr(cfg, "param_list", []))
+    # Fall back to extracting param names from training_history keys that have
+    # a *_init partner — matches how fit/scan pickles are structured.
+    if not params:
+        params = [k[:-5] for k in r.keys()
+                  if k.endswith("_init") and f"{k[:-5]}" in r and f"{k[:-5]}_target" in r]
+    K = len(params)
+    H_list = np.asarray(r.get("hessian", []))
+    g_list = np.asarray(r.get("gradient", []))
+    if H_list.size:
+        H_list = H_list.reshape(-1, K, K)
+    if g_list.size:
+        g_list = g_list.reshape(-1, K)
+    losses = np.asarray(r.get("losses_iter", []))
+    map_val = np.array([float(r[f"{p}_init"][0]) for p in params])
+    tgt_val = np.array([float(r[f"{p}_target"][0]) if r.get(f"{p}_target") else np.nan
+                        for p in params])
+    bias = map_val - tgt_val
+    aux_hist = r.get("aux_iter", [])
+    aux_last = aux_hist[-1] if aux_hist else {}
+    return dict(params=params, H_list=H_list, g_list=g_list, losses=losses,
+                map=map_val, target=tgt_val, bias=bias, cfg=cfg, aux_last=aux_last,
+                extras=dict((k, r[k]) for k in ("n_hit", "step_time") if k in r))
+
+
+def _parameter_scale(params):
+    """Per-parameter scale used to put H / g into a dimensionless frame.
+    Uses `ranges[p]['nom']` as the natural scale — matches Yifan's `S = diag(par_norm)`."""
+    scale = np.ones(len(params))
+    try:
+        from optimize.ranges import ranges  # defer import
+        for i, p in enumerate(params):
+            nom = ranges.get(p, {}).get("nom", 1.0)
+            if nom and np.isfinite(nom) and nom != 0.0:
+                scale[i] = abs(float(nom))
+    except Exception as e:
+        print(f"  [hess] WARN: could not load ranges.py for parameter scaling ({e}); "
+              f"using scale=1 for all params")
+    return scale
+
+
+def _pseudo_covariance(H_list, g_list, scale):
+    """Yifan's sandwich formula in parameter-scale space.
+      H_phi = S^T H_bar S,  G_phi = S^T G S,  Cov_phi = H_phi^-1 G_phi H_phi^-1
+    `scale` is the per-parameter natural scale (length K vector).
+
+    Returns:
+      cov_phi:    (K, K) covariance in scaled coords. Falls back to pinv on non-PD.
+      sigma_phi:  (K,)  sqrt(diag(cov_phi)) — scaled σ
+      sigma_phys: (K,)  σ in physical units = sigma_phi * scale
+      corr:       (K, K) correlation matrix
+      eig:        (K,)  eigenvalues of H_phi (ascending)
+      cond:       scalar condition number (eig_max / eig_min_pos)
+      non_pd:     bool  — whether H_phi had non-positive eigenvalues
+      snr:        (K,)  per-eigenmode SNR over batches (|mean| / std of per-batch
+                        projected curvatures along H_phi's eigenbasis)
+    """
+    K = len(scale)
+    S = np.asarray(scale, dtype=float)
+    # Sum reductions (match Yifan's recipe — not mean).
+    H_bar = H_list.sum(axis=0)
+    H_bar = 0.5 * (H_bar + H_bar.T)
+    G = g_list.T @ g_list  # Σ g_i g_i^T
+
+    # Scale into dimensionless frame.
+    SM = np.diag(S)
+    H_phi = SM @ H_bar @ SM
+    G_phi = SM @ G @ SM
+    H_phi = 0.5 * (H_phi + H_phi.T)
+
+    eig = np.linalg.eigvalsh(H_phi)
+    non_pd = bool(eig.min() <= 0.0)
+    try:
+        H_inv = np.linalg.pinv(H_phi, rcond=1e-10)
+    except Exception:
+        H_inv = np.linalg.pinv(H_phi + 1e-10 * np.eye(K) * max(abs(eig).max(), 1.0))
+    cov_phi = H_inv @ G_phi @ H_inv
+    cov_phi = 0.5 * (cov_phi + cov_phi.T)
+
+    diag = np.diag(cov_phi).copy()
+    diag = np.where(diag > 0.0, diag, 0.0)
+    sigma_phi = np.sqrt(diag)
+    sigma_phys = sigma_phi * S
+
+    # Correlation
+    outer = np.outer(np.where(sigma_phi > 0, sigma_phi, 1.0), np.where(sigma_phi > 0, sigma_phi, 1.0))
+    corr = cov_phi / outer
+    corr = np.where(np.isfinite(corr), corr, 0.0)
+
+    # Per-eigenmode SNR over batches (Yifan's eigenvalue-SNR diagnostic).
+    _, U = np.linalg.eigh(H_phi)
+    # Project each per-batch (scaled) Hessian onto the mean-H eigenbasis.
+    H_scaled = (SM[None, :, :] @ H_list @ SM[None, :, :])  # (n, K, K)
+    proj_diag = np.einsum("ij,njk,ki->ni", U.T, H_scaled, U)  # (n, K)
+    mean = proj_diag.mean(axis=0)
+    std = proj_diag.std(axis=0)
+    snr = np.abs(mean) / np.where(std > 0, std, np.nan)
+
+    eig_pos = eig[eig > 0.0]
+    cond = float(eig_pos.max() / eig_pos.min()) if len(eig_pos) >= 2 else float("inf")
+
+    return dict(cov_phi=cov_phi, sigma_phi=sigma_phi, sigma_phys=sigma_phys,
+                corr=corr, eig=eig, cond=cond, non_pd=non_pd, snr=snr,
+                U=U, H_phi=H_phi)
+
+
+def _plot_correlation(corr, params, out_png, title=""):
+    K = corr.shape[0]
+    fig, ax = plt.subplots(figsize=(1.3 * K + 1.5, 1.3 * K + 1.0))
+    im = ax.imshow(corr, cmap="RdBu_r", vmin=-1.0, vmax=1.0, origin="lower")
+    ax.set_xticks(range(K)); ax.set_yticks(range(K))
+    ax.set_xticklabels(params, rotation=45, ha="right")
+    ax.set_yticklabels(params)
+    for i in range(K):
+        for j in range(K):
+            c = "white" if abs(corr[i, j]) > 0.55 else "black"
+            ax.text(j, i, f"{corr[i, j]:+.2f}", ha="center", va="center",
+                    color=c, fontsize=9)
+    plt.colorbar(im, ax=ax, label="correlation")
+    if title: ax.set_title(title, fontsize=10)
+    fig.tight_layout()
+    fig.savefig(out_png, dpi=120)
+    plt.close(fig)
+
+
+def _plot_sigma_bars(sigma_phys, params, map_val, target, bias, out_png):
+    K = len(params)
+    fig, axs = plt.subplots(1, K, figsize=(2.6 * K, 3.0))
+    if K == 1:
+        axs = [axs]
+    for i, (ax, p) in enumerate(zip(axs, params)):
+        s = sigma_phys[i]
+        b = bias[i] if np.isfinite(bias[i]) else 0.0
+        ax.bar([0], [s], width=0.6, color="steelblue", label=f"σ = {s:.3g}")
+        ax.axhline(abs(b), color="red", lw=1.5, ls="--",
+                   label=f"|bias| = {abs(b):.3g}")
+        n_sigma = abs(b) / s if s > 0 else np.nan
+        ax.set_title(f"{p}\n"
+                     f"MAP={map_val[i]:.4g}, tgt={target[i]:.4g}\n"
+                     f"bias/σ = {n_sigma:+.2f}" if np.isfinite(n_sigma) else p,
+                     fontsize=9)
+        ax.set_xticks([]); ax.set_ylabel("physical units")
+        ax.legend(fontsize=8, loc="upper right")
+    fig.tight_layout()
+    fig.savefig(out_png, dpi=120)
+    plt.close(fig)
+
+
+def _plot_eigensnr(eig, snr, out_png, title=""):
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 3.5))
+    idx = np.arange(len(eig))
+    ax1.bar(idx, np.abs(eig), color=np.where(eig > 0, "steelblue", "crimson"))
+    ax1.set_yscale("log")
+    ax1.set_xlabel("mode (ascending |λ|)")
+    ax1.set_ylabel("|eigenvalue|")
+    ax1.set_title("H_phi eigenvalues (red = negative)")
+    for i, e in enumerate(eig):
+        ax1.text(i, abs(e), f"{e:+.2g}", ha="center", va="bottom", fontsize=8)
+
+    ax2.bar(idx, snr, color="darkorange")
+    ax2.axhline(1.0, color="k", ls="--", lw=1.0, alpha=0.6)
+    ax2.set_yscale("log")
+    ax2.set_xlabel("mode")
+    ax2.set_ylabel("SNR of λ (|mean| / std, across batches)")
+    ax2.set_title("per-mode numerical stability")
+    if title: fig.suptitle(title, fontsize=10)
+    fig.tight_layout()
+    fig.savefig(out_png, dpi=120)
+    plt.close(fig)
+
+
+def _principal_mode_contrib(U, params):
+    """For each parameter, return (mode_index, fractional_contribution)
+    of the mode that accounts for the largest share of its unit variance.
+    U is from eigh(H_phi) → columns are eigenvectors.
+    """
+    # Rows of U.T give each mode's projection onto each parameter axis.
+    # For param i, its weight in mode k is U[i, k]**2 (since U is orthonormal,
+    # Σ_k U[i,k]² = 1).
+    W = U ** 2  # (K, K); W[i, k] = share of param i's unit variance in mode k
+    out = []
+    for i, p in enumerate(params):
+        k = int(np.argmax(W[i, :]))
+        out.append((k, float(W[i, k])))
+    return out
+
+
+def write_hess_report(label, entries, out_dir):
+    """Write a Hessian / covariance report for one HessianCalculator run.
+
+    `entries` is the list returned by `discover()`'s hess_groups — always a
+    single-element list (the final-batch pickle). We still read it as a list
+    so the signature matches write_fit_report / write_scan_report.
+    """
+    out_dir = Path(out_dir)
+    plots_dir = out_dir / "plots"
+    plots_dir.mkdir(parents=True, exist_ok=True)
+
+    entry = entries[0]
+    data = _load_hessian_pickle(entry["path"])
+    params = data["params"]
+    K = len(params)
+    if K == 0 or data["H_list"].size == 0:
+        print(f"  [hess] no usable Hessian data in {entry['path']}")
+        return None
+
+    scale = _parameter_scale(params)
+    cov_result = _pseudo_covariance(data["H_list"], data["g_list"], scale)
+
+    # Plots
+    corr_png  = plots_dir / "correlation.png"
+    sigma_png = plots_dir / "sigma_bars.png"
+    eig_png   = plots_dir / "eigenvalue_snr.png"
+    _plot_correlation(cov_result["corr"], params, corr_png, title=f"Correlation @ MAP ({len(data['H_list'])} batches)")
+    _plot_sigma_bars(cov_result["sigma_phys"], params, data["map"], data["target"],
+                     data["bias"], sigma_png)
+    _plot_eigensnr(cov_result["eig"], cov_result["snr"], eig_png,
+                   title="H_phi eigenvalues + per-mode SNR")
+
+    # Markdown
+    cfg = data["cfg"]
+    hp = _hyperparams_from_kw(getattr(cfg, "loss_fn_kw", {}) or {})
+    now = datetime.now().isoformat(timespec="seconds")
+    data_mtime_s = _pickle_mtime([entry["path"]]) or ""
+
+    lines = []
+    lines.append("---")
+    lines.append(f"date: {now}")
+    if data_mtime_s:
+        lines.append(f"data_mtime: {data_mtime_s}")
+    lines.append("run_type: hess")
+    lines.append(f"metric: {hp.get('metric', '?')}")
+    lines.append("tags:")
+    lines.append("  - larndsim")
+    lines.append("  - hessian")
+    lines.append("  - uncertainty")
+    lines.append("---\n")
+    lines.append(f"# Hessian / Uncertainty — `{label[:90]}`\n")
+    lines.append(f"Generated: {now}  ")
+    lines.append(f"Source pickle: `{Path(entry['path']).name}`\n")
+
+    lines.append("## Run condition\n")
+    lines.append("| key | value |")
+    lines.append("|---|---|")
+    lines.append("| **run type** | Hessian / uncertainty (`--fit_type hess`) |")
+    lines.append(f"| loss family | `{getattr(cfg, 'loss_fn', '?')}` / `{hp.get('metric', '?')}` |")
+    lines.append(f"| probabilistic sim | {getattr(cfg, 'probabilistic_sim', '?')} |")
+    lines.append(f"| batch (bt × nbt) | {getattr(cfg, 'max_batch_len', '?')} × "
+                 f"{getattr(cfg, 'max_nbatch', '?')} |")
+    lines.append(f"| normalization | `{getattr(cfg, 'normalization_scheme', '?')}` |")
+    lines.append("")
+
+    lines.append("### D10 loss hyperparameters\n")
+    lines.append("| knob | value |")
+    lines.append("|---|---|")
+    for k, v in hp.items():
+        lines.append(f"| {k} | `{v}` |")
+    lines.append("")
+
+    # Non-PD warning
+    if cov_result["non_pd"]:
+        lines.append("> ⚠ **Non-PD Hessian** — at least one eigenvalue of `H_phi` is ≤ 0 "
+                     "(flat/saddle direction in the loss, typically the ΣQ-valley). "
+                     "Sandwich covariance uses `pinv(H_phi)` as a fallback — marginal σ along "
+                     "that direction is a *pseudo-posterior* bound, not a true inverse-Fisher.")
+        lines.append("")
+
+    # Marginal σ table
+    princ = _principal_mode_contrib(cov_result["U"], params)
+    lines.append("## Marginal σ (sandwich-cov, scaled to physical units)\n")
+    lines.append("Scale per parameter = `ranges[p]['nom']`. σ is in the parameter's physical units.\n")
+    lines.append("| param | MAP | target | bias | σ (phys) | bias / σ | principal mode (share) |")
+    lines.append("|---|---|---|---|---|---|---|")
+    for i, p in enumerate(params):
+        m, t, b = data["map"][i], data["target"][i], data["bias"][i]
+        s = cov_result["sigma_phys"][i]
+        n_sigma = abs(b) / s if s > 0 and np.isfinite(b) else float("nan")
+        kmode, share = princ[i]
+        lines.append(
+            f"| {p} | {m:.5g} | {t:.5g} | {b:+.3g} | {s:.4g} | "
+            f"{n_sigma:+.2f} | mode {kmode} ({share*100:.0f}%) |"
+        )
+    lines.append("")
+
+    # Eigenvalue summary
+    lines.append("## Eigenvalues of H_phi\n")
+    lines.append("Ascending order. `H_phi = Sᵀ · (Σ H_i) · S` with per-param scale `S = diag(nom)`.  ")
+    lines.append(f"Condition number (λ_max / λ_min_pos): **{cov_result['cond']:.3g}**\n")
+    lines.append("| mode | eigenvalue | SNR (|mean|/std across batches) |")
+    lines.append("|---|---|---|")
+    for i, (e, s) in enumerate(zip(cov_result["eig"], cov_result["snr"])):
+        lines.append(f"| {i} | {e:+.4g} | {s:.3g} |")
+    lines.append("")
+
+    # Correlation / plots
+    lines.append("## Correlation matrix\n")
+    lines.append(f"![]({corr_png.relative_to(out_dir).as_posix()})\n")
+    lines.append("## σ vs bias per parameter\n")
+    lines.append("Red dashed line = |MAP − truth|. If taller than the blue σ bar, the bias "
+                 "exceeds the Hessian-implied uncertainty along that marginal — likely "
+                 "degeneracy or loss-surface pull.\n")
+    lines.append(f"![]({sigma_png.relative_to(out_dir).as_posix()})\n")
+    lines.append("## Eigenvalue magnitudes + per-mode SNR\n")
+    lines.append("Red bars → non-PD modes (ΣQ valley). Dashed line at SNR=1: below → batch-to-batch "
+                 "scatter dominates mean curvature, so the sandwich σ on that direction is noisy.\n")
+    lines.append(f"![]({eig_png.relative_to(out_dir).as_posix()})\n")
+
+    # Source
+    lines.append("## Source pickle\n")
+    lines.append(f"- `{Path(entry['path']).name}`")
+
+    out_md = out_dir / "report.md"
+    out_md.write_text("\n".join(lines))
+
+    # Also dump a flat CSV of the covariance / σ for post-processing.
+    with (out_dir / "covariance.csv").open("w") as f:
+        f.write("param," + ",".join(params) + "\n")
+        for i, p in enumerate(params):
+            f.write(p + "," + ",".join(f"{cov_result['cov_phi'][i, j]:.6g}"
+                                       for j in range(K)) + "\n")
+
+    return out_md
+
+
+# --------------------------------------------------------------------------
+# Combined Hessian report (cross-seed calibration summary)
+# --------------------------------------------------------------------------
+
+HESS_SEED_SUFFIX_RE = re.compile(
+    r"_hess_sd\d+_ls\d+p\d+_Ab[mp]?\d+p\d+_lt\d+p\d+_bt\d+nbt\d+$"
+)
+
+
+def hess_combined_key(label):
+    """Group Hessian labels across seeds. Strip the per-seed suffix
+    `_hess_sd{N}_ls*_Ab*_lt*_bt*nbt*` so all seeds of one fit configuration
+    collapse to the config stem. Leaves the preceding `_ls{sigma}` tag so
+    different α-prior runs stay separate — the σ tag is also in the stripped
+    suffix, so include it back:
+      stem = everything up to `_hess_sd{N}`.
+    Then append the ls tag so (ls0p05, ls0p10, ls0p20) runs are grouped
+    separately.
+    """
+    m = re.search(r"_hess_sd(\d+)_(ls\d+p\d+)_", label)
+    if not m:
+        return label
+    stem = label[:m.start()]
+    ls_tag = m.group(2)
+    return f"{stem}__{ls_tag}"
+
+
+def _plot_measurement_summary(seed_data, params, scale, out_png):
+    """Horizontal error-bar "measurement" plot — one row per parameter,
+    one point per seed at (fit − target) ± σ. All values on a common axis
+    normalized by the per-seed truth so parameters of different scales
+    sit on the same visual scale.
+    """
+    K = len(params)
+    fig, axs = plt.subplots(K, 1, figsize=(8, 1.0 * K + 1.5), sharex=False)
+    if K == 1:
+        axs = [axs]
+    for i, (ax, p) in enumerate(zip(axs, params)):
+        ys = []
+        xs = []
+        es = []
+        labels = []
+        for s in seed_data:
+            tgt = s["target"][i]
+            if tgt == 0 or not np.isfinite(tgt):
+                continue
+            pct_fit  = 100 * (s["map"][i] - tgt) / tgt
+            pct_sig  = 100 * s["sigma_phys"][i] / tgt
+            xs.append(pct_fit); es.append(pct_sig)
+            ys.append(len(ys)); labels.append(f"seed {s['seed']}")
+        if xs:
+            ax.errorbar(xs, ys, xerr=es, fmt="o", color="steelblue", ecolor="steelblue",
+                        elinewidth=2, capsize=4, markersize=6)
+        ax.axvline(0, color="red", ls="--", lw=1.2, label="truth")
+        # Weighted combined
+        if len(xs) >= 2:
+            w = 1 / np.array(es) ** 2
+            mu = np.sum(w * np.array(xs)) / np.sum(w)
+            sigma_c = 1 / np.sqrt(np.sum(w))
+            ax.errorbar([mu], [len(ys)], xerr=[sigma_c], fmt="D", color="crimson",
+                        ecolor="crimson", elinewidth=2.5, capsize=6, markersize=8,
+                        label=f"combined: {mu:+.2f} ± {sigma_c:.2f}%")
+            ys.append(len(ys)); labels.append("combined")
+        ax.set_yticks(ys); ax.set_yticklabels(labels, fontsize=9)
+        ax.set_xlabel(f"{p}  (fit − truth) / truth   [%]")
+        ax.grid(axis="x", ls=":", alpha=0.4)
+        ax.legend(fontsize=8, loc="upper right")
+    fig.tight_layout()
+    fig.savefig(out_png, dpi=120)
+    plt.close(fig)
+
+
+def _plot_pulls(seed_data, params, out_png):
+    """Per-parameter pull = (fit − truth) / σ histogram across seeds, with
+    unit-Gaussian overlay for reference."""
+    K = len(params)
+    fig, axs = plt.subplots(1, K, figsize=(3.3 * K, 3.5))
+    if K == 1:
+        axs = [axs]
+    xs_ref = np.linspace(-4, 4, 200)
+    gauss = np.exp(-0.5 * xs_ref ** 2) / np.sqrt(2 * np.pi)
+    for i, (ax, p) in enumerate(zip(axs, params)):
+        pulls = []
+        for s in seed_data:
+            if s["sigma_phys"][i] > 0 and np.isfinite(s["target"][i]):
+                pulls.append(s["bias"][i] / s["sigma_phys"][i])
+        pulls = np.asarray(pulls)
+        if len(pulls):
+            # Scott's rule-ish; for small n just use fixed bins
+            edges = np.linspace(min(-3, pulls.min() - 0.5), max(3, pulls.max() + 0.5), 15)
+            ax.hist(pulls, bins=edges, color="steelblue", edgecolor="k",
+                    alpha=0.7, density=True, label="pulls")
+            ax.plot(xs_ref, gauss, "r--", lw=1.5, label="N(0, 1)")
+            mu, std = pulls.mean(), pulls.std(ddof=0) if len(pulls) > 1 else 0
+            ax.set_title(f"{p}\nmean={mu:+.2f}  std={std:.2f}", fontsize=10)
+        else:
+            ax.text(0.5, 0.5, "no data", transform=ax.transAxes, ha="center")
+            ax.set_title(p)
+        ax.axvline(0, color="k", lw=0.8, alpha=0.5)
+        ax.set_xlabel("(fit − truth) / σ")
+        ax.set_ylabel("density")
+        ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(out_png, dpi=120)
+    plt.close(fig)
+
+
+def _ellipse_xy(center, cov2, n_sigma=1.0, n_pts=100):
+    """Points along an n-σ confidence ellipse of a 2×2 covariance."""
+    eigs, vecs = np.linalg.eigh(cov2)
+    # Clip negatives from pinv noise
+    eigs = np.clip(eigs, 0, None)
+    r = n_sigma * np.sqrt(eigs)
+    th = np.linspace(0, 2 * np.pi, n_pts)
+    xy = np.array([r[0] * np.cos(th), r[1] * np.sin(th)])  # (2, n_pts)
+    xy = vecs @ xy
+    return xy[0] + center[0], xy[1] + center[1]
+
+
+def _plot_cov_ellipses(seed_data, params, out_png, title=""):
+    """All 6 pair-projection ellipses in a 4×4 corner-like layout.
+    Diagonal shows 1-D σ bars with truth lines; off-diagonal shows ellipses."""
+    K = len(params)
+    fig, axs = plt.subplots(K, K, figsize=(2.6 * K, 2.6 * K), squeeze=False)
+    colors = plt.cm.tab10(np.linspace(0, 1, max(len(seed_data), 10)))
+    for i in range(K):
+        for j in range(K):
+            ax = axs[i, j]
+            if i == j:
+                # 1-D marginal: σ around MAP + truth tick, per seed
+                for k, s in enumerate(seed_data):
+                    ax.errorbar([s["map"][i]], [k], xerr=[s["sigma_phys"][i]],
+                                fmt="o", color=colors[k], capsize=3, markersize=4,
+                                label=f"sd{s['seed']}")
+                    ax.axvline(s["target"][i], color=colors[k], ls="--", lw=1, alpha=0.5)
+                ax.set_yticks([]); ax.set_xlabel(params[i], fontsize=9)
+                if i == 0:
+                    ax.legend(fontsize=7, loc="upper right")
+                continue
+            if j > i:
+                ax.axis("off"); continue
+            # 2-D ellipse (col j = x, row i = y, with i > j)
+            for k, s in enumerate(seed_data):
+                cov2 = s["cov_phys"][np.ix_([j, i], [j, i])]
+                xe, ye = _ellipse_xy((s["map"][j], s["map"][i]), cov2, n_sigma=1.0)
+                ax.plot(xe, ye, "-", color=colors[k], lw=1.2)
+                ax.plot(s["map"][j], s["map"][i], "o", color=colors[k], markersize=4)
+                ax.plot(s["target"][j], s["target"][i], "*", color=colors[k],
+                        markersize=10, markeredgecolor="black", markeredgewidth=0.5)
+            if i == K - 1: ax.set_xlabel(params[j], fontsize=9)
+            if j == 0:     ax.set_ylabel(params[i], fontsize=9)
+            ax.tick_params(labelsize=7)
+    if title: fig.suptitle(title, fontsize=11, y=1.00)
+    fig.tight_layout()
+    fig.savefig(out_png, dpi=120)
+    plt.close(fig)
+
+
+def _plot_combined_correlation(seed_data, params, out_png):
+    """Average correlation across seeds. We average the per-seed correlation
+    *directly* (bounded by construction |rho|≤1), not the covariances —
+    averaging covariances with heterogeneous diagonal scales breaks the
+    "divide by diag σ" step.  Fisher-z transform used to average correlations
+    on an unbounded scale, then transformed back.
+    """
+    K = len(params)
+    # Collect per-seed correlation matrices (already have them)
+    Cs = np.stack([s["corr"] for s in seed_data], axis=0)  # (n, K, K)
+    # Fisher-z average, clip to avoid atanh(±1) → inf.
+    Cs_clip = np.clip(Cs, -0.9999, 0.9999)
+    z = 0.5 * np.log((1 + Cs_clip) / (1 - Cs_clip))
+    z_mean = z.mean(axis=0)
+    corr = np.tanh(z_mean)
+    # Force exact unit diagonal — Fisher-z preserves ρ=1 approximately but
+    # may drift slightly from the clip.
+    np.fill_diagonal(corr, 1.0)
+
+    fig, ax = plt.subplots(figsize=(1.3 * K + 1.5, 1.3 * K + 1.0))
+    im = ax.imshow(corr, cmap="RdBu_r", vmin=-1, vmax=1, origin="lower")
+    ax.set_xticks(range(K)); ax.set_yticks(range(K))
+    ax.set_xticklabels(params, rotation=45, ha="right")
+    ax.set_yticklabels(params)
+    for i in range(K):
+        for j in range(K):
+            c = "white" if abs(corr[i, j]) > 0.55 else "black"
+            ax.text(j, i, f"{corr[i, j]:+.2f}", ha="center", va="center",
+                    color=c, fontsize=9)
+    plt.colorbar(im, ax=ax, label="precision-weighted correlation")
+    ax.set_title("Combined correlation across seeds", fontsize=10)
+    fig.tight_layout()
+    fig.savefig(out_png, dpi=120)
+    return corr
+
+
+def write_hess_combined_report(group_key, entries, out_dir):
+    """Aggregator over per-seed Hessian pickles for one fit configuration.
+    Emits a calibration-style summary (measurement, pulls, ellipses, combined
+    correlation) in `reports/hess_combined__<group_key>/`."""
+    out_dir = Path(out_dir)
+    plots_dir = out_dir / "plots"
+    plots_dir.mkdir(parents=True, exist_ok=True)
+
+    # Load all seeds, run the sandwich-cov on each.
+    seed_data = []
+    for e in entries:
+        d = _load_hessian_pickle(e["path"])
+        if d["H_list"].size == 0:
+            continue
+        scale = _parameter_scale(d["params"])
+        cov = _pseudo_covariance(d["H_list"], d["g_list"], scale)
+        # cov in physical units: cov_phys = diag(scale) @ cov_phi @ diag(scale)
+        S = np.diag(scale)
+        cov_phys = S @ cov["cov_phi"] @ S
+        m = re.search(r"_hess_sd(\d+)_", e["label"])
+        seed = int(m.group(1)) if m else -1
+        seed_data.append(dict(
+            seed=seed,
+            params=d["params"],
+            map=d["map"],
+            target=d["target"],
+            bias=d["bias"],
+            sigma_phys=cov["sigma_phys"],
+            cov_phys=cov_phys,
+            cov_phi=cov["cov_phi"],
+            corr=cov["corr"],
+            eig=cov["eig"],
+            non_pd=cov["non_pd"],
+            pkl=e["path"],
+        ))
+
+    if not seed_data:
+        print(f"  [hess_combined] no valid seeds in group {group_key[:60]}")
+        return None
+    params = seed_data[0]["params"]
+    scale = _parameter_scale(params)
+
+    # Plots
+    meas_png = plots_dir / "measurement_summary.png"
+    pull_png = plots_dir / "pulls.png"
+    corner_png = plots_dir / "cov_ellipses_corner.png"
+    corr_combined_png = plots_dir / "combined_correlation.png"
+
+    _plot_measurement_summary(seed_data, params, scale, meas_png)
+    _plot_pulls(seed_data, params, pull_png)
+    _plot_cov_ellipses(seed_data, params, corner_png,
+                       title="1σ ellipses — dots = MAP, stars = truth")
+    corr_combined = _plot_combined_correlation(seed_data, params, corr_combined_png)
+
+    # Precision-weighted combined measurement (per parameter, in physical units).
+    rows = []
+    for i, p in enumerate(params):
+        xs, es, ts = [], [], []
+        for s in seed_data:
+            if s["sigma_phys"][i] > 0 and np.isfinite(s["target"][i]) and s["target"][i] != 0:
+                xs.append(s["map"][i]); es.append(s["sigma_phys"][i]); ts.append(s["target"][i])
+        if len(xs) == 0:
+            rows.append((p, np.nan, np.nan, np.nan, np.nan, 0))
+            continue
+        xs, es, ts = np.array(xs), np.array(es), np.array(ts)
+        # Report combined bias in %: average of per-seed (fit − truth) / truth,
+        # inverse-variance weighted by σ/truth.
+        pct_fit = (xs - ts) / ts
+        pct_sig = es / ts
+        w = 1 / pct_sig ** 2
+        mu_pct = (w * pct_fit).sum() / w.sum()
+        sig_pct = 1 / np.sqrt(w.sum())
+        # Also combine σ in physical units at the mean truth
+        tbar = ts.mean()
+        sig_phys = sig_pct * tbar
+        rows.append((p, tbar, mu_pct * 100, sig_pct * 100, sig_phys, len(xs)))
+
+    # Markdown
+    now = datetime.now().isoformat(timespec="seconds")
+    mtime = _pickle_mtime([e["path"] for e in entries]) or ""
+    lines = []
+    lines.append("---")
+    lines.append(f"date: {now}")
+    if mtime: lines.append(f"data_mtime: {mtime}")
+    lines.append("run_type: hess_combined")
+    lines.append("tags:")
+    lines.append("  - larndsim")
+    lines.append("  - hessian")
+    lines.append("  - uncertainty")
+    lines.append("  - calibration")
+    lines.append("---\n")
+    lines.append(f"# Calibration summary — `{group_key[:100]}`\n")
+    lines.append(f"Generated: {now}  ")
+    seed_tags = ", ".join(f"sd{s['seed']}" for s in sorted(seed_data, key=lambda x: x["seed"]))
+    lines.append(f"Combined over {len(seed_data)} seeds ({seed_tags}).\n")
+
+    lines.append("## Measurement\n")
+    lines.append("Per-seed MAP, combined precision-weighted mean & σ.  All σ from sandwich-covariance "
+                 "(sum H_bar, outer-g, scaled by `ranges[p]['nom']`), with `pinv` on non-PD modes.\n")
+    lines.append("| param | ⟨truth⟩ | combined bias % | combined σ % | combined σ (phys) | N seeds |")
+    lines.append("|---|---|---|---|---|---|")
+    for (p, tbar, mu_pct, sig_pct, sig_phys, n) in rows:
+        if np.isfinite(mu_pct):
+            lines.append(f"| {p} | {tbar:.4g} | {mu_pct:+.2f}% | {sig_pct:.2f}% | {sig_phys:.4g} | {n} |")
+        else:
+            lines.append(f"| {p} | — | — | — | — | 0 |")
+    lines.append("")
+
+    # Per-seed pull / bias/σ table
+    lines.append("## Per-seed detail\n")
+    lines.append("`bias/σ` → pull. |pull| > 2 flags inconsistency vs the Hessian σ "
+                 "(systematic bias beyond what the Hessian captures).\n")
+    lines.append("| seed | param | MAP | truth | bias | σ (phys) | bias/σ |")
+    lines.append("|---|---|---|---|---|---|---|")
+    for s in sorted(seed_data, key=lambda x: x["seed"]):
+        for i, p in enumerate(params):
+            si = s["sigma_phys"][i]
+            pull = s["bias"][i] / si if si > 0 else float("nan")
+            lines.append(f"| {s['seed']} | {p} | {s['map'][i]:.5g} | "
+                         f"{s['target'][i]:.5g} | {s['bias'][i]:+.3g} | "
+                         f"{si:.4g} | {pull:+.2f} |")
+    lines.append("")
+
+    # Plots
+    lines.append("## Figures\n")
+    lines.append("### Measurement summary (per-parameter error bars)\n")
+    lines.append("Each row: per-seed (fit − truth)/truth with Hessian σ. "
+                 "Red diamond = inverse-variance-weighted combination. "
+                 "Red dashed line at 0 = closure target.\n")
+    lines.append(f"![]({meas_png.relative_to(out_dir).as_posix()})\n")
+    lines.append("### Pull distributions\n")
+    lines.append("Pull = (fit − truth)/σ.  A healthy Hessian gives mean≈0 and std≈1 across seeds. "
+                 "mean ≠ 0 ⇒ bias beyond stated σ; std > 1 ⇒ σ underestimates true seed-to-seed scatter.\n")
+    lines.append(f"![]({pull_png.relative_to(out_dir).as_posix()})\n")
+    lines.append("### Covariance ellipses — all 6 pair projections\n")
+    lines.append("1σ ellipses per seed. Dots = MAP, stars = seed-truth. "
+                 "Diagonal: 1-D marginal σ per seed with truth tick marks.\n")
+    lines.append(f"![]({corner_png.relative_to(out_dir).as_posix()})\n")
+    lines.append("### Combined correlation matrix\n")
+    lines.append("Precision-weighted average across seeds.\n")
+    lines.append(f"![]({corr_combined_png.relative_to(out_dir).as_posix()})\n")
+
+    # Source
+    lines.append("## Source pickles\n")
+    for s in sorted(seed_data, key=lambda x: x["seed"]):
+        lines.append(f"- seed {s['seed']}: `{Path(s['pkl']).name}`")
+
+    out_md = out_dir / "report.md"
+    out_md.write_text("\n".join(lines))
+
+    # CSV: per-param combined measurement
+    with (out_dir / "combined_measurement.csv").open("w") as f:
+        f.write("param,mean_truth,combined_bias_pct,combined_sigma_pct,combined_sigma_phys,n_seeds\n")
+        for (p, tbar, mu_pct, sig_pct, sig_phys, n) in rows:
+            f.write(f"{p},{tbar:.6g},{mu_pct:.6g},{sig_pct:.6g},{sig_phys:.6g},{n}\n")
+
+    # CSV: combined correlation
+    with (out_dir / "combined_correlation.csv").open("w") as f:
+        f.write("param," + ",".join(params) + "\n")
+        for i, p in enumerate(params):
+            f.write(p + "," + ",".join(f"{corr_combined[i, j]:.6g}" for j in range(len(params))) + "\n")
+    return out_md
+
+
+# --------------------------------------------------------------------------
 # Vault copy
 # --------------------------------------------------------------------------
 
@@ -1641,28 +2387,34 @@ def _is_up_to_date(out_dir, source_paths):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=CONFIG_FILTER_DEFAULT,
-                    help="config-string filter (default: A2-B5-C2-D10)")
+                    help=f"regex applied via re.search to the pickle basename "
+                         f"(default: {CONFIG_FILTER_DEFAULT!r} = A2- and A8-)")
     ap.add_argument("--filter", default="",
                     help="additional substring filter on the label")
     ap.add_argument("--scan-dir",   default=str(BASE / "fit_result" / "scan"))
     ap.add_argument("--fit-dir",    default=str(BASE / "fit_result" / "fit_noise"))
+    ap.add_argument("--hess-dir",   default=str(BASE / "fit_result" / "hess"))
     ap.add_argument("--out-dir",    default=str(BASE / "reports"))
     ap.add_argument("--vault",      default=None, help="Obsidian vault path")
     ap.add_argument("--skip-scan",  action="store_true")
     ap.add_argument("--skip-fit",   action="store_true")
+    ap.add_argument("--skip-hess",  action="store_true")
     ap.add_argument("--force",      action="store_true",
                     help="Regenerate all reports even if they exist and are up-to-date.")
     args = ap.parse_args()
 
-    scan_groups, fit_groups = discover(
+    scan_groups, fit_groups, hess_groups = discover(
         [args.scan_dir, args.fit_dir], args.config,
+        hess_dirs=[args.hess_dir],
     )
 
     if args.filter:
         scan_groups = {k: v for k, v in scan_groups.items() if args.filter in k}
         fit_groups  = {k: v for k, v in fit_groups.items()  if args.filter in k}
+        hess_groups = {k: v for k, v in hess_groups.items() if args.filter in k}
 
-    print(f"Discovered {len(scan_groups)} scan run(s), {len(fit_groups)} fit run(s) "
+    print(f"Discovered {len(scan_groups)} scan run(s), {len(fit_groups)} fit run(s), "
+          f"{len(hess_groups)} Hessian run(s) "
           f"matching config='{args.config}' filter='{args.filter}'")
 
     out_root = Path(args.out_dir)
@@ -1750,6 +2502,47 @@ def main():
             except Exception as e:
                 print(f"  ⚠  fit report failed for {label[:60]}: {e}")
 
+    if not args.skip_hess:
+        for label, entries in sorted(hess_groups.items()):
+            out_dir = out_root / f"hess__{_safe_dir_name(label)}"
+            sources = [e["path"] for e in entries]
+            all_dirs.append(out_dir)
+            if not args.force and _is_up_to_date(out_dir, sources):
+                skipped.append(out_dir)
+                continue
+            try:
+                path = write_hess_report(label, entries, out_dir)
+                if path:
+                    print(f"  hess report → {path}")
+                    written.append(out_dir)
+            except Exception as e:
+                print(f"  ⚠  hess report failed for {label[:60]}: {e}")
+
+        # Cross-seed calibration summaries: group per-seed Hessian pickles
+        # that share a fit-config stem (strip _sd{N}_Ab*_lt*_bt*nbt* suffix).
+        combined = defaultdict(list)
+        for label, entries in hess_groups.items():
+            # Each entry is the (sole) latest pickle for one seed; label is
+            # per-seed. Group across seeds.
+            key = hess_combined_key(label)
+            combined[key].extend(entries)
+        for group_key, pkl_entries in sorted(combined.items()):
+            if len(pkl_entries) < 2:
+                continue  # one seed → the per-seed report is the summary
+            out_dir = out_root / f"hess_combined__{_safe_dir_name(group_key)}"
+            sources = [e["path"] for e in pkl_entries]
+            all_dirs.append(out_dir)
+            if not args.force and _is_up_to_date(out_dir, sources):
+                skipped.append(out_dir)
+                continue
+            try:
+                path = write_hess_combined_report(group_key, pkl_entries, out_dir)
+                if path:
+                    print(f"  hess_combined → {path}")
+                    written.append(out_dir)
+            except Exception as e:
+                print(f"  ⚠  hess_combined failed for {group_key[:60]}: {e}")
+
     # Existing report dirs on disk — used both here and by the index/vault
     # steps below.
     existing_dirs = [p for p in out_root.iterdir()
@@ -1823,6 +2616,8 @@ def main():
     _section("2-D scans",           "scan2d__")
     _section("1-D scans",           "scan__")
     _section("Fits",                "fit__")
+    _section("Calibration summaries (combined seeds)", "hess_combined__")
+    _section("Hessian / uncertainty (per seed)", "hess__")
     idx.write_text("\n".join(lines))
     print(f"\nIndex → {idx}")
     if args.vault:
