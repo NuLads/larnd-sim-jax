@@ -574,12 +574,17 @@ class ParamFitter:
                 self.target_params[param] = param_val
         self.target_params = self.ref_params.replace(**self.target_params)
         self.target_params = self._apply_linked_diffusion(self.target_params)
-        # Target generation must always use original per-segment dEdx (no dE/dx density propagation).
+        # Target generation defaults to the original per-segment dEdx (no density
+        # propagation). Set TGT_USE_DEDX_DENSITY=1 (and optionally
+        # TGT_DEDX_DENSITY_MODE=flow) to run a closure test with target on the
+        # same dEdx pipeline as the sim.
+        _tgt_use_density = os.environ.get("TGT_USE_DEDX_DENSITY", "0") not in ("0", "", "false", "False")
+        _tgt_density_mode = os.environ.get("TGT_DEDX_DENSITY_MODE", "histogram")
         self.target_params = self.target_params.replace(
-            use_dedx_density=False,
-            dedx_density_mode="histogram",
+            use_dedx_density=_tgt_use_density,
+            dedx_density_mode=_tgt_density_mode,
         )
-        logger.info("Target simulation forced to use_dedx_density=False (original dEdx path)")
+        logger.info(f"Target simulation: use_dedx_density={_tgt_use_density}, dedx_density_mode={_tgt_density_mode}")
         if not self.readout_noise_target:
             logger.info("Not simulating electronics noise for target")
             self.target_params = remove_noise_from_params(self.target_params)
@@ -1507,12 +1512,14 @@ class LikelihoodProfiler(ParamFitter):
                 target_params[param] = ranges[param]['nom']
             self.target_params = self.ref_params.replace(**target_params)
             self.target_params = self._apply_linked_diffusion(self.target_params)
-            # Keep target simulation on the original dEdx path regardless of scan mode.
+            # Same env-var override as make_target_sim above (see comment there).
+            _tgt_use_density = os.environ.get("TGT_USE_DEDX_DENSITY", "0") not in ("0", "", "false", "False")
+            _tgt_density_mode = os.environ.get("TGT_DEDX_DENSITY_MODE", "histogram")
             self.target_params = self.target_params.replace(
-                use_dedx_density=False,
-                dedx_density_mode="histogram",
+                use_dedx_density=_tgt_use_density,
+                dedx_density_mode=_tgt_density_mode,
             )
-            logger.info("Target simulation forced to use_dedx_density=False (original dEdx path)")
+            logger.info(f"Target simulation: use_dedx_density={_tgt_use_density}, dedx_density_mode={_tgt_density_mode}")
             if not self.readout_noise_target:
                 logger.info("Not simulating electronics noise for target")
                 self.target_params = remove_noise_from_params(self.target_params)

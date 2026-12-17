@@ -1,7 +1,7 @@
 eField: 0.01
-lifetime: 0.01
-Ab: 0.03
-kb: 0.03
+lifetime: 0.02
+Ab: 0.01
+kb: 0.01
 # tran_diff: 0.01
 # long_diff: 0.01
 #lifetime: 0.01
