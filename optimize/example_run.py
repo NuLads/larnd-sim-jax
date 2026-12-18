@@ -247,7 +247,7 @@ def main(config):
                                 mc_diff=config.mc_diff,
                                 adc_norm=config.chamfer_adc_norm, match_z=config.chamfer_match_z,
                                 sim_seed_strategy=config.sim_seed_strategy, target_seed=config.seed, target_fixed_range = config.fixed_range, read_target=config.read_target,
-                                scan_tgt_nom=config.scan_tgt_nom, probabilistic_sim=config.probabilistic_sim,
+                                scan_tgt_nom=config.scan_tgt_nom, scan_inv_halfwidth=config.scan_inv_halfwidth, scan_init_in_target=config.scan_init_in_target, probabilistic_sim=config.probabilistic_sim,
                                 normalization_scheme=config.normalization_scheme,
                                 normalization_scale_sigmoid=config.normalization_scale_sigmoid,
                                 normalization_scale_exp_log=config.normalization_scale_exp_log)
@@ -414,6 +414,10 @@ if __name__ == '__main__':
                         help="Explicitly set values of target. Syntax is <param1> <val1> <param2> <val2>...")
     parser.add_argument("--set_init_params", dest="set_init_params", default=[], nargs="+",
                         help="Init parameter values. Syntax is <param1> <val1> <param2> <val2>...")
+    parser.add_argument("--scan_inv_halfwidth", dest="scan_inv_halfwidth", default=None, type=float,
+                        help="Scan on a grid uniform in 1/x centred on the target value: 1/x_tgt +- this half-width.")
+    parser.add_argument("--scan_init_in_target", dest="scan_init_in_target", default=False, action="store_true",
+                        help="Also apply --set_init_params values of non-scanned params to the target (fixed at truth).")
     parser.add_argument("--scan_tgt_nom", dest="scan_tgt_nom", default=False, action="store_true",
                         help="Set the gradient and loss scan target to the parameter nominal value, otherwise there will be a target throw.")
     parser.add_argument('--mode', type=str, help='Mode used to simulate the induced current on the pixels', choices=['lut', 'parametrized'], default='lut')

@@ -167,8 +167,30 @@ def remove_noise_from_params(params):
 #         sigma = (ranges[key]['up'] - ranges[key]['down']) / 2.0
 #         return (val - nom) / sigma
 
+# Optional inverse parameterization for the sigmoid scheme.
+# LARND_FIT_INVERSE_PARAMS="lifetime" (comma-separated) makes the sigmoid act
+# on 1/x instead of x for those keys:
+#     1/x = inv_low + (inv_high - inv_low) * sigmoid(scale * val)
+# with inv_high = 1/min and inv_low = 1/(INVERSE_MAX_FACTOR * max). The upper
+# physical bound is pushed out by INVERSE_MAX_FACTOR so that large-x targets
+# (e.g. τ near 3000 µs) are not squeezed against the sigmoid edge.
+# Unset (default) = the original linear-in-x sigmoid.
+INVERSE_MAX_FACTOR = 10.0
+INVERSE_PARAMS = frozenset(
+    p.strip() for p in os.environ.get("LARND_FIT_INVERSE_PARAMS", "").split(",") if p.strip()
+)
+
+
+def _inverse_bounds(key):
+    return 1.0 / (INVERSE_MAX_FACTOR * ranges[key]['max']), 1.0 / ranges[key]['min']
+
+
 # Parameter normalization mappings.
 def map_norm_to_phys(val, key, scheme="sigmoid", scale=1.0):
+    if scheme == "sigmoid" and key in INVERSE_PARAMS:
+        inv_low, inv_high = _inverse_bounds(key)
+        return 1.0 / (inv_low + (inv_high - inv_low) * jax.nn.sigmoid(scale * val))
+
     if scheme == "sigmoid":
         low, high = ranges[key]['min'], ranges[key]['max']
         return low + (high - low) * jax.nn.sigmoid(scale * val)
@@ -185,6 +207,12 @@ def map_norm_to_phys(val, key, scheme="sigmoid", scale=1.0):
 def map_phys_to_norm(val, key, scheme="sigmoid", scale=1.0):
     if scale <= 0:
         raise ValueError(f"Normalization scale must be > 0 for scheme '{scheme}', got {scale}")
+
+    if scheme == "sigmoid" and key in INVERSE_PARAMS:
+        inv_low, inv_high = _inverse_bounds(key)
+        eps = jnp.finfo(jnp.float32).eps
+        frac = jnp.clip((1.0 / val - inv_low) / (inv_high - inv_low), eps, 1.0 - eps)
+        return jnp.log(frac / (1.0 - frac)) / scale
 
     if scheme == "sigmoid":
         low, high = ranges[key]['min'], ranges[key]['max']
@@ -275,6 +303,12 @@ class ParamFitter:
                 f"Unknown normalization_scheme '{self.normalization_scheme}'. "
                 "Use one of: sigmoid, exp_log, divide"
             )
+        if INVERSE_PARAMS:
+            if self.normalization_scheme != "sigmoid":
+                raise ValueError(f"LARND_FIT_INVERSE_PARAMS={sorted(INVERSE_PARAMS)} requires normalization_scheme=sigmoid")
+            for _k in sorted(INVERSE_PARAMS):
+                _lo, _hi = _inverse_bounds(_k)
+                logger.info(f"Inverse sigmoid parameterization for {_k}: 1/{_k} in [{_lo:.4g}, {_hi:.4g}]")
 
         if self.normalization_scale_sigmoid <= 0:
             raise ValueError(f"normalization_scale_sigmoid must be > 0, got {self.normalization_scale_sigmoid}")
@@ -949,6 +983,13 @@ class GradientDescentFitter(ParamFitter):
             lr_scheduler_fn = optax.constant_schedule
             lr_kw = {}
 
+        # Decay schedules default to one staircase step per epoch; lr_kw may
+        # override transition_steps / staircase (e.g. per-iteration decay with
+        # transition_begin to hold the peak first).
+        decay_kw = {"transition_steps": epoch_size, "staircase": True, **lr_kw}
+        if lr_scheduler_fn in (optax.exponential_decay, optax.warmup_exponential_decay_schedule):
+            logger.info(f"LR decay kwargs: {decay_kw}")
+
         if self.relevant_params_dict is None:
             if lr is None:
                 raise ValueError("Need to specify lr for params")
@@ -956,18 +997,18 @@ class GradientDescentFitter(ParamFitter):
                 if lr_scheduler_fn == optax.constant_schedule:
                     self.learning_rates = {par: lr_scheduler_fn(lr) for par in self.relevant_params_list}
                 elif lr_scheduler_fn == optax.exponential_decay:
-                    self.learning_rates = {par: lr_scheduler_fn(lr, transition_steps=epoch_size, staircase=True, **lr_kw) for par in self.relevant_params_list}
+                    self.learning_rates = {par: lr_scheduler_fn(lr, **decay_kw) for par in self.relevant_params_list}
                 elif lr_scheduler_fn == optax.warmup_exponential_decay_schedule:
-                    self.learning_rates = {par: lr_scheduler_fn(peak_value=lr, transition_steps=epoch_size, staircase=True, **lr_kw) for par in self.relevant_params_list}
+                    self.learning_rates = {par: lr_scheduler_fn(peak_value=lr, **decay_kw) for par in self.relevant_params_list}
                 else:
                     raise ValueError("The specified optimizer schedules are not yet supported")
         else:
             if lr_scheduler_fn == optax.constant_schedule:
                 self.learning_rates = {key: lr_scheduler_fn(float(value)) for key, value in self.relevant_params_dict.items()}
             elif lr_scheduler_fn == optax.exponential_decay:
-                self.learning_rates = {key: lr_scheduler_fn(float(value), transition_steps=epoch_size, staircase=True, **lr_kw) for key, value in self.relevant_params_dict.items()}
+                self.learning_rates = {key: lr_scheduler_fn(float(value), **decay_kw) for key, value in self.relevant_params_dict.items()}
             elif lr_scheduler_fn == optax.warmup_exponential_decay_schedule:
-                self.learning_rates = {key: lr_scheduler_fn(peak_value=float(value), transition_steps=epoch_size, staircase=True, **lr_kw) for key, value in self.relevant_params_dict.items()}
+                self.learning_rates = {key: lr_scheduler_fn(peak_value=float(value), **decay_kw) for key, value in self.relevant_params_dict.items()}
             else:
                 raise ValueError("The specified optimizer schedules are not yet supported")
 
@@ -1499,8 +1540,16 @@ class GradientDescentFitter(ParamFitter):
 
 
 class LikelihoodProfiler(ParamFitter):
-    def __init__(self, scan_tgt_nom=False, **kwargs):
+    def __init__(self, scan_tgt_nom=False, scan_inv_halfwidth=None, scan_init_in_target=False, **kwargs):
         self.scan_tgt_nom = scan_tgt_nom
+        # scan_inv_halfwidth: if set, scan each parameter on a grid that is
+        # uniform in 1/x and centred on the target value, 1/x_tgt ± halfwidth,
+        # instead of the default uniform grid over [down, up].
+        self.scan_inv_halfwidth = scan_inv_halfwidth
+        # scan_init_in_target: copy the --set_init_params values of parameters
+        # that are not scanned into the target too, so they sit at "truth"
+        # (identical in sim and target) while the scanned parameter moves.
+        self.scan_init_in_target = scan_init_in_target
         super().__init__(**kwargs)
         
 
@@ -1525,6 +1574,26 @@ class LikelihoodProfiler(ParamFitter):
                 self.target_params = remove_noise_from_params(self.target_params)
         else:
             super().make_target_sim()
+
+        if self.scan_init_in_target and len(self.set_init_params) > 0:
+            fixed = {}
+            for i_val in range(len(self.set_init_params)//2):
+                name = self.set_init_params[2*i_val]
+                if name not in self.relevant_params_list:
+                    fixed[name] = float(self.set_init_params[2*i_val+1])
+            logger.info(f"Fixing non-scanned params in target to init values: {fixed}")
+            self.target_params = self._apply_linked_diffusion(self.target_params.replace(**fixed))
+
+    def _scan_grid(self, param, nb_steps):
+        if self.scan_inv_halfwidth is None:
+            lower = ranges[param]['down']
+            upper = ranges[param]['up']
+            return [lower + k*(upper - lower)/(nb_steps - 1) for k in range(nb_steps)]
+        inv_tgt = 1.0/float(getattr(self.target_params, param))
+        inv_pts = [inv_tgt + self.scan_inv_halfwidth*(2.0*k/(nb_steps - 1) - 1.0) for k in range(nb_steps)]
+        if min(inv_pts) <= 0:
+            raise ValueError(f"scan_inv_halfwidth={self.scan_inv_halfwidth} reaches 1/{param} <= 0 (1/target={inv_tgt})")
+        return [1.0/v for v in inv_pts]
 
     def fit(self, dataloader_sim, target, iterations=100, **kwargs):
 
@@ -1559,13 +1628,13 @@ class LikelihoodProfiler(ParamFitter):
             ref_adcs, ref_pixel_x, ref_pixel_y, ref_pixel_z, ref_ticks, ref_hit_prob, ref_event, ref_pixel_id = self.get_simulated_target(this_target, i, evts_sim, regen=False)
 
             for param in self.relevant_params_list:
-                lower = ranges[param]['down']
-                upper = ranges[param]['up']
-                param_step = (upper - lower)/(nb_steps - 1)
+                grid = self._scan_grid(param, nb_steps)
+                if i == 0:
+                    logger.info(f"Scan grid for {param}: {grid}")
 
                 for iter in tqdm(range(nb_steps)):
                     start_time = time()
-                    new_param_values = {param: lower + iter*param_step}
+                    new_param_values = {param: grid[iter]}
                     self.current_params = self.ref_params.replace(**new_param_values)
                     self.current_params = self._apply_linked_diffusion(self.current_params)
                     loss_val, grads, aux, _, _ = self.compute_loss(selected_tracks_sim, i, ref_adcs, ref_pixel_x, ref_pixel_y, ref_pixel_z, ref_ticks, ref_hit_prob, ref_event, ref_pixel_id, with_loss=True, with_grad=True, use_physical_params=True)
