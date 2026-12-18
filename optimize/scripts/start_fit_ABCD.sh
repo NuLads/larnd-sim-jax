@@ -60,6 +60,10 @@ SAMPLING_STEP=0.01
 N_NEIGH=4
 MODE="lut"
 LR_SCHEDULER=warmup_exponential_decay_schedule
+# LR_KW_OVERRIDE: JSON for --lr_kw (unset = per-epoch staircase decay 0.999).
+# transition_steps / staircase in it override the per-epoch defaults.
+LR_KW_DEFAULT='{"decay_rate" : 0.999, "init_value" : 0, "warmup_steps": 1000}'
+LR_KW="${LR_KW_OVERRIDE:-$LR_KW_DEFAULT}"
 SIGNAL_LENGTH=200
 DEDX_DENSITY_MODE=flow #flow #histogram
 FLOW_EXPECTATION_MODE=sample
@@ -331,6 +335,19 @@ elif [ "$CONF_D" == "D10" ]; then
         D10_ALPHA_PRIOR="0.5"
     fi
 
+    # Per-run overrides (unset = preset values above). Used for single-knob
+    # A/B tests, e.g. D10_ALPHA_MODE_OVERRIDE=per_batch, D10_SIGMA_Q_OVERRIDE=8.0.
+    D10_SIGMA_Q="${D10_SIGMA_Q_OVERRIDE:-$D10_SIGMA_Q}"
+    D10_ALPHA_MODE="${D10_ALPHA_MODE_OVERRIDE:-$D10_ALPHA_MODE}"
+    D10_ALPHA_PRIOR="${D10_ALPHA_PRIOR_OVERRIDE:-$D10_ALPHA_PRIOR}"
+    #   D10_METRIC  "marginal_llhd" (L_joint, default) | "marginal_llhd_prod" (L_prod)
+    D10_METRIC="${D10_METRIC_OVERRIDE:-marginal_llhd}"
+    if [ "$D10_METRIC" = "marginal_llhd_prod" ]; then
+        _METRIC_TAG="mllhdP"
+    else
+        _METRIC_TAG="mllhd"
+    fi
+
     # --- derive label suffixes from the toggles ---
     if [ "$D10_INCLUDE_Q" = "true" ]; then
         _Q_TAG="tQ"
@@ -365,7 +382,7 @@ elif [ "$CONF_D" == "D10" ]; then
         between_track) SLOPE_PENALTY_SIGMA="$SLOPE_PENALTY_SIGMA_BT";;
         per_hit)       SLOPE_PENALTY_SIGMA="$SLOPE_PENALTY_SIGMA_PH";;
     esac
-    SLOPE_PENALTY_WEIGHT="0.0"
+    SLOPE_PENALTY_WEIGHT="${SLOPE_PENALTY_WEIGHT_OVERRIDE:-0.0}"
     SLOPE_PENALTY_DIAG="false"
     SLOPE_PENALTY_TICK_MIN="200"    # drop pixel-electronics ramp-up region
 
@@ -388,9 +405,9 @@ elif [ "$CONF_D" == "D10" ]; then
     fi
 
     PROB_FLAG="--probabilistic_sim"
-    D_LABEL="prob_mllhd_${_Q_TAG}_sQ${_SQ_TAG}_${_AT_TAG}${_SP_TAG}"
+    D_LABEL="prob_${_METRIC_TAG}_${_Q_TAG}_sQ${_SQ_TAG}_${_AT_TAG}${_SP_TAG}"
     LOSS=dqdt_radial
-    LOSS_KW="{\"distance_metric\": \"marginal_llhd\", \"marginal_llhd_include_Q\": ${D10_INCLUDE_Q}, \"marginal_llhd_sigma_Q_ke\": ${D10_SIGMA_Q}, \"marginal_llhd_eps\": 1e-10, \"per_track_scale_mode\": \"${D10_ALPHA_MODE}\", \"per_track_scale_prior_log_sigma\": ${_PRIOR_JSON}, \"slope_penalty_weight\": ${SLOPE_PENALTY_WEIGHT}, \"slope_penalty_sigma\": ${SLOPE_PENALTY_SIGMA}, \"slope_penalty_diag\": ${SLOPE_PENALTY_DIAG}, \"slope_penalty_kind\": \"${SLOPE_PENALTY_KIND}\", \"slope_penalty_tick_min\": ${SLOPE_PENALTY_TICK_MIN}}"
+    LOSS_KW="{\"distance_metric\": \"${D10_METRIC}\", \"marginal_llhd_include_Q\": ${D10_INCLUDE_Q}, \"marginal_llhd_sigma_Q_ke\": ${D10_SIGMA_Q}, \"marginal_llhd_eps\": 1e-10, \"per_track_scale_mode\": \"${D10_ALPHA_MODE}\", \"per_track_scale_prior_log_sigma\": ${_PRIOR_JSON}, \"slope_penalty_weight\": ${SLOPE_PENALTY_WEIGHT}, \"slope_penalty_sigma\": ${SLOPE_PENALTY_SIGMA}, \"slope_penalty_diag\": ${SLOPE_PENALTY_DIAG}, \"slope_penalty_kind\": \"${SLOPE_PENALTY_KIND}\", \"slope_penalty_tick_min\": ${SLOPE_PENALTY_TICK_MIN}}"
 elif [ "$CONF_D" == "D11" ]; then
     # D5 (stochastic sim + 2-D MMD on (Q_hit, tick_hit)) + D7-style per-track
     # ΣQ nuisance. No probabilistic collapse — the cheapest MMD path plus α.
@@ -485,6 +502,8 @@ echo "Running Configuration: $CONFIG"
 echo "Target dEdx: use_dedx_density=${TGT_USE_DEDX_DENSITY}, mode=${TGT_DEDX_DENSITY_MODE}  (tag: ${_TGT_TAG})"
 echo "Label: $LABEL"
 echo "Speed flags: $(env | grep '^LARND_' | sort | tr '\n' ' ')"
+echo "LR kw: ${LR_KW}"
+echo "Loss kw: ${LOSS_KW}"
 
 apptainer exec --nv -B /sdf,/fs,/sdf/scratch,/lscratch \
     --env TGT_USE_DEDX_DENSITY=${TGT_USE_DEDX_DENSITY} \
@@ -521,7 +540,7 @@ python3 -m optimize.example_run \
     --sim_seed_strategy ${SEED_STRATEGY} \
     --clip_from_range \
     --lr_scheduler ${LR_SCHEDULER} \
-    --lr_kw '{\"decay_rate\" : 0.999, \"init_value\" : 0, \"warmup_steps\": 1000}' \
+    --lr_kw '${LR_KW}' \
     --shuffle_bt \
     --normalization_scheme ${NORM} \
     --dedx_density_mode ${DEDX_DENSITY_MODE} \
