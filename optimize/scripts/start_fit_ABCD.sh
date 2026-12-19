@@ -46,7 +46,7 @@ fi
 TARGET_SEED=${TARGET_SEED_OVERRIDE:-$SLURM_ARRAY_TASK_ID}
 BATCH_SIZE=200
 MAX_NBATCH=${MAX_NBATCH_OVERRIDE:-5000}
-ITERATIONS=${ITERATIONS_OVERRIDE:-15000}
+ITERATIONS=${ITERATIONS_OVERRIDE:-10000}
 TEST_NAME=${TEST_NAME_OVERRIDE:-fit_noise}
 LABEL_SUFFIX=${LABEL_SUFFIX:-}
 # RUN_TAG: free-form tag appended to the output label to keep test campaigns apart
@@ -60,9 +60,19 @@ SAMPLING_STEP=0.01
 N_NEIGH=4
 MODE="lut"
 LR_SCHEDULER=warmup_exponential_decay_schedule
-# LR_KW_OVERRIDE: JSON for --lr_kw (unset = per-epoch staircase decay 0.999).
-# transition_steps / staircase in it override the per-epoch defaults.
-LR_KW_DEFAULT='{"decay_rate" : 0.999, "init_value" : 0, "warmup_steps": 1000}'
+# Default LR schedule (2026-12-19 bias/noise tests, _xlrd): linear warmup over
+# 1000 it, flat at peak until 70 % of ITERATIONS, then per-iteration exponential
+# decay to 1 % of peak at ITERATIONS. For 10k: flat to 7k, 0.10 at 8.5k, 0.01 at
+# 10k. Cuts end-of-fit jitter ~40x vs the old per-epoch staircase (0.999 per
+# 406-batch epoch, i.e. ~0.97 of peak after 15k).
+# LR_KW_OVERRIDE: JSON for --lr_kw; old schedule =
+#   '{"decay_rate" : 0.999, "init_value" : 0, "warmup_steps": 1000}'
+LR_WARMUP=1000
+_DECAY_START=$(( ITERATIONS * 7 / 10 ))
+[ "$_DECAY_START" -lt "$LR_WARMUP" ] && _DECAY_START=$LR_WARMUP   # short runs (speedtest): never decay
+_DECAY_STEPS=$(( ITERATIONS - _DECAY_START ))
+[ "$_DECAY_STEPS" -lt 1 ] && _DECAY_STEPS=1
+LR_KW_DEFAULT="{\"decay_rate\": 0.01, \"init_value\": 0, \"warmup_steps\": ${LR_WARMUP}, \"transition_steps\": ${_DECAY_STEPS}, \"transition_begin\": $(( _DECAY_START - LR_WARMUP )), \"staircase\": false}"
 LR_KW="${LR_KW_OVERRIDE:-$LR_KW_DEFAULT}"
 SIGNAL_LENGTH=200
 DEDX_DENSITY_MODE=flow #flow #histogram
