@@ -435,7 +435,12 @@ elif [ "$CONF_D" == "D11" ]; then
     LOSS_KW="{\"distance_metric\": \"mmd\", \"mmd_sigma_Q_ke\": 5.0, \"mmd_sigma_drift_tick\": 500.0, \"per_track_scale_mode\": \"${D11_ALPHA_MODE}\", \"per_track_scale_prior_log_sigma\": ${_PRIOR_JSON}}"
 fi
 
-PARAMS=optimize/scripts/param_list_${CONFIG}.yaml
+PARAMS=${PARAMS_OVERRIDE:-optimize/scripts/param_list_${CONFIG}.yaml}
+# NPAR_TAG: label slot for the fitted-parameter set (default 4par).
+NPAR_TAG=${NPAR_TAG:-4par}
+# EXTRA_FIT_ARGS: appended to the example_run command line, e.g.
+#   "--set_params Ab 0.78 kb 0.049" to hold Ab, kb fixed in sim and target.
+EXTRA_FIT_ARGS=${EXTRA_FIT_ARGS:-}
 
 # --- Optimizer choice ---
 #   "Adam"          — legacy per-parameter Adam via optax.multi_transform.
@@ -494,7 +499,7 @@ fi
 
 # Generate Label — _TGT_TAG slots in alongside the other pipeline tags so it is
 # visible to `make_run_report.py` and when grepping/listing output pickles.
-LABEL="${CONFIG}_4par_${B_LABEL}_${DX_LABEL}_${D_LABEL}_tgtsimsd_${SEED_STRATEGY}_${_TGT_TAG}_nneigh${N_NEIGH}_${MODE}_sigL${SIGNAL_LENGTH}_gradclip${MAX_CLIP_NORM_VAL}_bt${BATCH_SIZE}_nbt${MAX_NBATCH}_dtsd${DATA_SEED}_${_OPT_TAG}_${LOSS}_${NORM}_tgtsd${TARGET_SEED}${LABEL_SUFFIX}${RUN_TAG}"
+LABEL="${CONFIG}_${NPAR_TAG}_${B_LABEL}_${DX_LABEL}_${D_LABEL}_tgtsimsd_${SEED_STRATEGY}_${_TGT_TAG}_nneigh${N_NEIGH}_${MODE}_sigL${SIGNAL_LENGTH}_gradclip${MAX_CLIP_NORM_VAL}_bt${BATCH_SIZE}_nbt${MAX_NBATCH}_dtsd${DATA_SEED}_${_OPT_TAG}_${LOSS}_${NORM}_tgtsd${TARGET_SEED}${LABEL_SUFFIX}${RUN_TAG}"
 
 SIF_FILE=/sdf/group/neutrino/pgranger/larnd-sim-jax.sif
 
@@ -503,6 +508,7 @@ echo "Target dEdx: use_dedx_density=${TGT_USE_DEDX_DENSITY}, mode=${TGT_DEDX_DEN
 echo "Label: $LABEL"
 echo "Speed flags: $(env | grep '^LARND_' | sort | tr '\n' ' ')"
 echo "LR kw: ${LR_KW}"
+echo "Params: ${PARAMS}  extra args: ${EXTRA_FIT_ARGS}"
 echo "Loss kw: ${LOSS_KW}"
 
 apptainer exec --nv -B /sdf,/fs,/sdf/scratch,/lscratch \
@@ -547,5 +553,6 @@ python3 -m optimize.example_run \
     ${PROB_FLAG} \
     ${CHOP_FLAG} \
     ${USE_DENSITY_FLAG} \
-    --print_input
+    --print_input \
+    ${EXTRA_FIT_ARGS}
 "

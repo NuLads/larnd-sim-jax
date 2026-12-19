@@ -480,6 +480,9 @@ class ParamFitter:
         ref_params = load_detector_properties(Params, self.detector_props, self.pixel_layouts)
 
         if self.set_params:
+            _fitted = set(self.relevant_params_list) & set(self.set_params)
+            if _fitted:
+                raise ValueError(f"set_params must not include fitted parameters: {sorted(_fitted)}")
             logger.info(f"Applying global parameter overrides: {self.set_params}")
             ref_params = ref_params.replace(**{k: float(v) for k, v in self.set_params.items()})
 

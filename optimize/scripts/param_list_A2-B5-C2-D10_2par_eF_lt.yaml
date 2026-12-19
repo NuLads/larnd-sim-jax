@@ -1,0 +1,3 @@
+eField: 0.01
+lifetime: 0.02
+# Ab, kb not fitted: held at the target values via --set_params

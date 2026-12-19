@@ -11,6 +11,8 @@
 #     sq8    D10 σ_Q = 8 ke                                  (RUN_TAG _xsq8)
 #     inv    sigmoid acts on 1/τ instead of τ                (RUN_TAG _xinv)
 #     lrd    10k iterations; LR held at peak to it 7k, then exp decay to 1% at 10k (RUN_TAG _xlrd)
+#     fix2p  (only when named) fit eField + τ only; Ab, kb held at each seed's
+#            target values in sim and target; lrd schedule, 10k (RUN_TAG _xfix)
 #
 # Overrides go through the environment with --export=ALL (values containing
 # commas, like the LR JSON, cannot go through --export=VAR=value). The CLI
@@ -38,6 +40,11 @@ submit_fit() {  # <arm> <VAR=value>...
 
 { echo "commit: $SHA"; echo "branch: $(git rev-parse --abbrev-ref HEAD)"; echo "date: $(date "+%Y-%m-%dT%H:%M:%S%z")"; } > "$RUN_DIR/meta.txt"
 
+# Targets drawn by the 4-par fits (tgtsd1..5). eField and τ come out the same
+# in the 2-par fit because they are the first two draws in both param lists.
+AB_TRUTH=(x 0.7800114374817345 0.834966247787871 0.8090904738912944 0.8772684359964884 0.8006719155339427)
+KB_TRUTH=(x 0.0490699771789552 0.05305967177854831 0.055324828155929894 0.06144447981023095 0.06755832723813765)
+
 for arm in "${ARMS[@]}"; do
     case "$arm" in
         scan)
@@ -50,6 +57,16 @@ for arm in "${ARMS[@]}"; do
         sq8)  submit_fit sq8  RUN_TAG=_xsq8  D10_SIGMA_Q_OVERRIDE=8.0 ;;
         inv)  submit_fit inv  RUN_TAG=_xinv  LARND_FIT_INVERSE_PARAMS=lifetime ;;
         lrd)  submit_fit lrd  RUN_TAG=_xlrd  ITERATIONS_OVERRIDE=10000 "LR_KW_OVERRIDE=$LRD_KW" ;;
+        fix2p)
+            for sd in 1 2 3 4 5; do
+                job=$(env -u LABEL_SUFFIX CONFIG=A2-B5-C2-D10 RUN_TAG=_xfix NPAR_TAG=2par \
+                      PARAMS_OVERRIDE=optimize/scripts/param_list_A2-B5-C2-D10_2par_eF_lt.yaml \
+                      "EXTRA_FIT_ARGS=--set_params Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]}" \
+                      ITERATIONS_OVERRIDE=10000 "LR_KW_OVERRIDE=$LRD_KW" \
+                      sbatch --parsable --export=ALL --array="$sd" --job-name=fit_fix2p \
+                             --output="$RUN_DIR/fix2p-%A_%a.out" optimize/scripts/start_fit_ABCD.sh </dev/null)
+                printf '%-5s %-10s %s\n' fix2p "$job" "seed $sd Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]}" | tee -a "$RUN_DIR/jobs.txt"
+            done ;;
         *) echo "unknown arm: $arm" >&2; exit 2 ;;
     esac
 done

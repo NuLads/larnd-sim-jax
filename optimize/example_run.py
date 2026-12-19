@@ -115,6 +115,12 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 # jax.config.update('jax_log_compiles', True)
 
+def parse_set_params(pairs):
+    if len(pairs) % 2 != 0:
+        raise ValueError("Incorrect format for set_params!")
+    return {pairs[2*i]: float(pairs[2*i+1]) for i in range(len(pairs)//2)}
+
+
 def make_param_list(config):
     if len(config.param_list) == 1 and os.path.splitext(config.param_list[0])[1] == ".yaml":
         with open(config.param_list[0], 'r') as config_file:
@@ -224,6 +230,7 @@ def main(config):
                                 lr_scheduler=config.lr_scheduler, lr_kw=config.lr_kw,
                                 loss_fn=config.loss_fn, loss_fn_kw=config.loss_fn_kw, shift_no_fit=config.shift_no_fit,
                                 set_target_vals=config.set_target_vals, set_init_params=config.set_init_params, vary_init=config.vary_init, compute_target_hessian=config.compute_target_hessian,
+                                set_params=parse_set_params(config.set_params),
                                 config = config, epoch_size=len(tracks_dataloader_sim), keep_in_memory=config.keep_in_memory,
                                 diffusion_in_current_sim=config.diffusion_in_current_sim,
                                 mc_diff=config.mc_diff,
@@ -414,6 +421,8 @@ if __name__ == '__main__':
                         help="Set of params to shift in target sim without fitting them (robustness/separability check).")
     parser.add_argument("--set_target_vals", dest="set_target_vals", default=[], nargs="+",
                         help="Explicitly set values of target. Syntax is <param1> <val1> <param2> <val2>...")
+    parser.add_argument("--set_params", dest="set_params", default=[], nargs="+",
+                        help="Fix non-fitted parameters in BOTH sim and target (global override of the reference values). Syntax is <param1> <val1> <param2> <val2>...")
     parser.add_argument("--set_init_params", dest="set_init_params", default=[], nargs="+",
                         help="Init parameter values. Syntax is <param1> <val1> <param2> <val2>...")
     parser.add_argument("--scan_inv_halfwidth", dest="scan_inv_halfwidth", default=None, type=float,
