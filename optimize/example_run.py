@@ -161,7 +161,9 @@ def main(config):
     if config.resume_from is not None and config.fit_type != "chain":
         raise ValueError("--resume_from is only supported for fit_type=chain")
 
-    if iterations is not None:
+    # For a scan, --iterations is the number of grid points, not a batch budget,
+    # so it must not cap the number of batches.
+    if iterations is not None and config.fit_type != "scan":
         if max_nbatch is None or iterations < max_nbatch or max_nbatch <= 0:
             max_nbatch = iterations
 
