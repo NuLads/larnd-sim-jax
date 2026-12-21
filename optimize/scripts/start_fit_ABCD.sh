@@ -119,6 +119,14 @@ elif [ "$CONF_A" == "A9" ]; then
     INPUT_FILE_TGT=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_range_0.05cm_match_kalman.h5
     CHOP_FLAG="--no_chop"
     DX_LABEL="stopp_dx0.01_kal13k"
+# A10: truth target restricted to the 9,134 proton tracks common to the
+# straight-line (B8), piecewise (B9) and Kalman (B10) recos, so all three sim
+# inputs fit exactly the same (eventID, trackID) set. Built from A8 with
+# optimize/scripts/make_common_reco_inputs.py. Pair A10 with B8 / B9 / B10.
+elif [ "$CONF_A" == "A10" ]; then
+    INPUT_FILE_TGT=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_range_0.05cm_match_piecewise_common9k.h5
+    CHOP_FLAG="--no_chop"
+    DX_LABEL="stopp_dx0.01_com9k"
 fi
 
 # B: SIM Input File
@@ -218,6 +226,24 @@ elif [ "$CONF_A" == "A9" ]; then
         USE_DENSITY_FLAG="--use_dedx_density"
         B_LABEL="reco_kalman_dEdensity"
     fi
+# A10: the three recos restricted to the same 9,134 tracks (see A10 above).
+elif [ "$CONF_A" == "A10" ]; then
+    if [ "$CONF_B" == "B8" ]; then
+        # Straight-line reco (= B5 input), common subset.
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_max_evt_37815_reco_pos_dE_seg_step_0.01cm_range_0.05cm_common9k.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_line_dEdensity"
+    elif [ "$CONF_B" == "B9" ]; then
+        # Piecewise-linear reco (= B6 input), common subset.
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_piecewise_seg_step_0.01cm_range_0.05cm_filtered_common9k.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_piecewise_dEdensity"
+    elif [ "$CONF_B" == "B10" ]; then
+        # Kalman-smoother reco (= B7 input), common subset.
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_kalman_seg_step_0.01cm_range_0.05cm_filtered_common9k.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_kalman_dEdensity"
+    fi
 fi
 
 
@@ -246,7 +272,7 @@ elif [ "$CONF_C" == "C2" ]; then
     elif [ "$CONF_B" == "B6" ]; then
     	PARAMS=optimize/scripts/param_list_main_reco.yaml
 	LR_LABEL="1"
-    elif [ "$CONF_B" == "B7" ]; then
+    elif [ "$CONF_B" == "B7" ] || [ "$CONF_B" == "B8" ] || [ "$CONF_B" == "B9" ] || [ "$CONF_B" == "B10" ]; then
     	PARAMS=optimize/scripts/param_list_main_reco.yaml
 	LR_LABEL="1"
     fi
