@@ -1,0 +1,4 @@
+lifetime: 0.02
+# Ab, kb, eField not fitted: held at the target values via --set_params.
+# The lifetime target is set explicitly via --set_target_vals (with one fitted
+# parameter the random target draw would no longer match the 4-par seeds).

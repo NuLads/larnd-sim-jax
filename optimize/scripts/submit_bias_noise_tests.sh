@@ -13,6 +13,8 @@
 #     lrd    10k iterations; LR held at peak to it 7k, then exp decay to 1% at 10k (RUN_TAG _xlrd)
 #     fix2p  (only when named) fit eField + τ only; Ab, kb held at each seed's
 #            target values in sim and target; lrd schedule, 10k (RUN_TAG _xfix)
+#     fix1p  (only when named) fit τ only; Ab, kb, eField held at each seed's
+#            target values, τ target set explicitly; lrd schedule, 10k (RUN_TAG _xfix1)
 #
 # Overrides go through the environment with --export=ALL (values containing
 # commas, like the LR JSON, cannot go through --export=VAR=value). The CLI
@@ -44,6 +46,8 @@ submit_fit() {  # <arm> <VAR=value>...
 # in the 2-par fit because they are the first two draws in both param lists.
 AB_TRUTH=(x 0.7800114374817345 0.834966247787871 0.8090904738912944 0.8772684359964884 0.8006719155339427)
 KB_TRUTH=(x 0.0490699771789552 0.05305967177854831 0.055324828155929894 0.06144447981023095 0.06755832723813765)
+EF_TRUTH=(x 0.4917022004702574 0.4935994902142004 0.5050797902574575 0.5467029839013677 0.47219931710897395)
+LT_TRUTH=(x 1856.7463349169636 259.6303332041501 1828.739992021641 1458.6341731041614 2202.6843042079654)
 
 for arm in "${ARMS[@]}"; do
     case "$arm" in
@@ -66,6 +70,16 @@ for arm in "${ARMS[@]}"; do
                       sbatch --parsable --export=ALL --array="$sd" --job-name=fit_fix2p \
                              --output="$RUN_DIR/fix2p-%A_%a.out" optimize/scripts/start_fit_ABCD.sh </dev/null)
                 printf '%-5s %-10s %s\n' fix2p "$job" "seed $sd Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]}" | tee -a "$RUN_DIR/jobs.txt"
+            done ;;
+        fix1p)
+            for sd in 1 2 3 4 5; do
+                job=$(env -u LABEL_SUFFIX CONFIG=A2-B5-C2-D10 RUN_TAG=_xfix1 NPAR_TAG=1par \
+                      PARAMS_OVERRIDE=optimize/scripts/param_list_A2-B5-C2-D10_1par_lt.yaml \
+                      "EXTRA_FIT_ARGS=--set_params Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]} eField ${EF_TRUTH[$sd]} --set_target_vals lifetime ${LT_TRUTH[$sd]}" \
+                      ITERATIONS_OVERRIDE=10000 "LR_KW_OVERRIDE=$LRD_KW" \
+                      sbatch --parsable --export=ALL --array="$sd" --job-name=fit_fix1p \
+                             --output="$RUN_DIR/fix1p-%A_%a.out" optimize/scripts/start_fit_ABCD.sh </dev/null)
+                printf '%-5s %-10s %s\n' fix1p "$job" "seed $sd Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]} eField ${EF_TRUTH[$sd]} tau ${LT_TRUTH[$sd]}" | tee -a "$RUN_DIR/jobs.txt"
             done ;;
         *) echo "unknown arm: $arm" >&2; exit 2 ;;
     esac
