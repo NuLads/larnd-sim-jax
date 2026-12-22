@@ -108,7 +108,7 @@ if os.environ.get('LARND_MLIR_SHARED_CTX', '1' if _JAX_LRU > 2048 else '0') == '
     _jax_mlir.make_ir_context = _make_ir_context_shared
     print('[LARND_MLIR_SHARED_CTX] one MLIR context per thread for all lowerings', file=sys.stderr, flush=True)
 
-from .fit_params import GradientDescentFitter, LikelihoodProfiler, MinuitFitter, HessianCalculator
+from .fit_params import GradientDescentFitter, LikelihoodProfiler, MinuitFitter, HessianCalculator, ChargeDriftDiagnostic
 from .dataio import TgtTracksDataset, TracksDataset, DataLoader
 
 logger = logging.getLogger(__name__)
@@ -299,8 +299,29 @@ def main(config):
                                 normalization_scale_exp_log=config.normalization_scale_exp_log,
                                 compute_target_hessian=True)
 
+    elif config.fit_type == "chargedrift":
+        param_fit = ChargeDriftDiagnostic(relevant_params=param_list, set_init_params=config.set_init_params,
+                                inv_lifetime_shifts=config.diag_inv_lifetime_shifts,
+                                sim_track_fields=sim_track_fields, tgt_track_fields=tgt_track_fields,
+                                detector_props=config.detector_props, pixel_layouts=config.pixel_layouts,
+                                readout_noise_target=(not config.no_noise) and (not config.no_noise_target),
+                                readout_noise_guess=(not config.no_noise) and (not config.no_noise_guess),
+                                out_label=config.out_label, test_name=config.test_name,
+                                loss_fn=config.loss_fn, loss_fn_kw=config.loss_fn_kw, shift_no_fit=config.shift_no_fit,
+                                set_target_vals=config.set_target_vals, vary_init=config.vary_init,
+                                set_params=parse_set_params(config.set_params),
+                                config = config, keep_in_memory=config.keep_in_memory,
+                                diffusion_in_current_sim=config.diffusion_in_current_sim,
+                                mc_diff=config.mc_diff,
+                                adc_norm=config.chamfer_adc_norm, match_z=config.chamfer_match_z,
+                                sim_seed_strategy=config.sim_seed_strategy, target_seed=config.seed, target_fixed_range = config.fixed_range, read_target=config.read_target,
+                                probabilistic_sim=config.probabilistic_sim,
+                                normalization_scheme=config.normalization_scheme,
+                                normalization_scale_sigmoid=config.normalization_scale_sigmoid,
+                                normalization_scale_exp_log=config.normalization_scale_exp_log)
+
     else:
-        raise Exception(f"Unknown fit type: {config.fit_type}. Supported types are 'chain', 'scan', 'minuit', and 'hess'.")
+        raise Exception(f"Unknown fit type: {config.fit_type}. Supported types are 'chain', 'scan', 'minuit', 'hess' and 'chargedrift'.")
 
     # with cProfile.Profile() as pr:
 
@@ -441,7 +462,10 @@ if __name__ == '__main__':
     parser.add_argument('--non_deterministic', default=False, action="store_true", help='Make the computation slightly non-deterministic for faster computation')
     parser.add_argument('--debug_nans', default=False, action="store_true", help='Debug NaNs (much slower)')
     parser.add_argument('--cpu_only', default=False, action="store_true", help='Run on CPU only')
-    parser.add_argument('--fit_type', type=str, choices=['chain', 'scan', 'minuit','hess'], required=True)
+    parser.add_argument('--fit_type', type=str, choices=['chain', 'scan', 'minuit', 'hess', 'chargedrift'], required=True)
+    parser.add_argument('--diag_inv_lifetime_shifts', type=lambda v: [float(x) for x in v.split(',')], default=[0.0],
+                        help='chargedrift: comma-separated 1/lifetime shifts (1/us) at which to evaluate the sim, '
+                             'e.g. "0,-1.9e-5,4.0e-5" (0 = truth)')
     parser.add_argument('--minimizer_strategy', type=int, choices=[0, 1, 2], default=1, help='Minimizer strategy for Minuit')
     parser.add_argument('--minimizer_tol', type=float, default=1e-4, help='Minimizer tolerance for Minuit')
     parser.add_argument('--separate_fits', default=False, action="store_true", help='Separate fits for each batch')

@@ -559,7 +559,7 @@ python3 -m optimize.example_run \
     --input_file_sim ${INPUT_FILE_SIM} \
     --input_file_tgt ${INPUT_FILE_TGT} \
     --non_deterministic \
-    --fit_type chain \
+    --fit_type ${FIT_TYPE:-chain} \
     --track_len_sel 2 \
     --max_abs_costheta_sel 0.966 \
     --min_abs_segz_sel 15. \

@@ -15,6 +15,11 @@
 #            target values in sim and target; lrd schedule, 10k (RUN_TAG _xfix)
 #     fix1p  (only when named) fit τ only; Ab, kb, eField held at each seed's
 #            target values, τ target set explicitly; lrd schedule, 10k (RUN_TAG _xfix1)
+#     fix1pa1  (only when named) as fix1p with the per-track α switched off
+#            (α ≡ 1, D10_ALPHA_MODE_OVERRIDE=off)                  (RUN_TAG _xfix1a1)
+#     chgdrift (only when named) no fit: target vs sim charge per drift tick at
+#            the fix1p truth, sim also at 1/τ shifted by −1.9e-5 and +4.0e-5 µs⁻¹
+#            (fit_type chargedrift, test_name chargedrift)           (RUN_TAG _xcd)
 #
 # Overrides go through the environment with --export=ALL (values containing
 # commas, like the LR JSON, cannot go through --export=VAR=value). The CLI
@@ -80,6 +85,23 @@ for arm in "${ARMS[@]}"; do
                       sbatch --parsable --export=ALL --array="$sd" --job-name=fit_fix1p \
                              --output="$RUN_DIR/fix1p-%A_%a.out" optimize/scripts/start_fit_ABCD.sh </dev/null)
                 printf '%-5s %-10s %s\n' fix1p "$job" "seed $sd Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]} eField ${EF_TRUTH[$sd]} tau ${LT_TRUTH[$sd]}" | tee -a "$RUN_DIR/jobs.txt"
+            done ;;
+        fix1pa1|chgdrift)
+            for sd in 1 2 3 4 5; do
+                if [ "$arm" = fix1pa1 ]; then
+                    extra_env=(RUN_TAG=_xfix1a1 D10_ALPHA_MODE_OVERRIDE=off)
+                    diag=""
+                else
+                    extra_env=(RUN_TAG=_xcd FIT_TYPE=chargedrift TEST_NAME_OVERRIDE=chargedrift)
+                    diag=" --diag_inv_lifetime_shifts 0,-1.9e-5,4.0e-5"
+                fi
+                job=$(env -u LABEL_SUFFIX CONFIG=A2-B5-C2-D10 NPAR_TAG=1par "${extra_env[@]}" \
+                      PARAMS_OVERRIDE=optimize/scripts/param_list_A2-B5-C2-D10_1par_lt.yaml \
+                      "EXTRA_FIT_ARGS=--set_params Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]} eField ${EF_TRUTH[$sd]} --set_target_vals lifetime ${LT_TRUTH[$sd]}${diag}" \
+                      ITERATIONS_OVERRIDE=10000 "LR_KW_OVERRIDE=$LRD_KW" \
+                      sbatch --parsable --export=ALL --array="$sd" --job-name="fit_${arm}" \
+                             --output="$RUN_DIR/${arm}-%A_%a.out" optimize/scripts/start_fit_ABCD.sh </dev/null)
+                printf '%-8s %-10s %s\n' "$arm" "$job" "seed $sd Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]} eField ${EF_TRUTH[$sd]} tau ${LT_TRUTH[$sd]}" | tee -a "$RUN_DIR/jobs.txt"
             done ;;
         *) echo "unknown arm: $arm" >&2; exit 2 ;;
     esac

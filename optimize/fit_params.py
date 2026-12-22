@@ -1880,3 +1880,160 @@ class HessianCalculator(ParamFitter):
 
         if os.path.exists('target_' + self.out_label):
             shutil.rmtree('target_' + self.out_label, ignore_errors=True)
+
+
+class ChargeDriftDiagnostic(ParamFitter):
+    """Forward-only check of target vs sim charge as a function of drift tick.
+
+    For every batch, simulate the target hits (stochastic, at the target
+    parameters) and the probabilistic sim with the fitted parameters set to
+    their target values. Optionally repeat the sim with 1/lifetime shifted by
+    each value in `inv_lifetime_shifts` (µs⁻¹), which calibrates how a 1/τ
+    offset shows up in the ratio. Accumulates, per tick:
+      target:  ΣQ, N hits, Σ pixel_z (drift coordinate of the hits)
+      sim:     Σ p·Q, Σ p  (p = per-(pixel, slot, tick) hit probability),
+               and Σ p·Q·α with the loss's per-track α = ΣQ_tgt / ΣQ_sim
+    and, per track, ΣQ_tgt, ΣQ_sim and the charge-weighted mean tick of each.
+    No gradients; results go to fit_result/<test_name>/chargedrift_<label>.pkl.
+    """
+
+    def __init__(self, inv_lifetime_shifts=(0.0,), **kwargs):
+        self.inv_lifetime_shifts = [float(s) for s in inv_lifetime_shifts]
+        super().__init__(**kwargs)
+        if not self.probabilistic_sim:
+            raise ValueError("ChargeDriftDiagnostic needs --probabilistic_sim")
+
+    def _eval_params(self):
+        truth = {p: float(getattr(self.target_params, p)) for p in self.relevant_params_list + self.shift_no_fit}
+        base = self._apply_linked_diffusion(self.current_params.replace(**truth))
+        tau0 = float(getattr(base, 'lifetime'))
+        out = []
+        for s in self.inv_lifetime_shifts:
+            tau = 1.0 / (1.0 / tau0 + s)
+            out.append((s, self._apply_linked_diffusion(base.replace(lifetime=tau))))
+        return tau0, out
+
+    @staticmethod
+    def _acc(store, key, arr):
+        arr = np.asarray(arr, dtype=np.float64)
+        old = store.get(key)
+        if old is None:
+            store[key] = arr.copy()
+            return
+        if old.shape[0] < arr.shape[0]:
+            old = np.pad(old, (0, arr.shape[0] - old.shape[0]))
+        elif arr.shape[0] < old.shape[0]:
+            arr = np.pad(arr, (0, old.shape[0] - arr.shape[0]))
+        store[key] = old + arr
+
+    def fit(self, dataloader_sim, target, **kwargs):
+        self.prepare_fit()
+        tau0, variants = self._eval_params()
+        logger.info(f"Charge-vs-drift diagnostic: lifetime truth {tau0:.3f} µs, 1/τ shifts {self.inv_lifetime_shifts}")
+        for k in self.relevant_params_list + self.shift_no_fit + list(self.set_params):
+            logger.info(f"  eval {k} = {float(getattr(variants[0][1], k))}  (target {float(getattr(self.target_params, k))})")
+
+        CB = 50  # ticks per coarse bin for the per-batch histograms
+        coarse = {'tgt_sumQ': [], 'tgt_n': []}
+        for s, _ in variants:
+            coarse[f'sumPQ_{s}'] = []
+            coarse[f'sumP_{s}'] = []
+            coarse[f'sumPQa_{s}'] = []
+        hist = {'tgt': {}}
+        for s, _ in variants:
+            hist[s] = {}
+        tracks = {'batch': [], 'event': [], 'sumQ_tgt': [], 'tick_tgt': [], 'nhit_tgt': []}
+        for s, _ in variants:
+            tracks[f'sumQ_sim_{s}'] = []
+            tracks[f'tick_sim_{s}'] = []
+        n_tr = self.loss_strategy.max_tracks_stochastic if hasattr(self.loss_strategy, 'max_tracks_stochastic') else 4096
+        out = f'fit_result/{self.test_name}/chargedrift_{self.out_label}.pkl'
+
+        for i in tqdm(range(len(dataloader_sim))):
+            t0 = time()
+            selected_tracks_bt_sim = dataloader_sim[i].reshape(-1, len(self.sim_track_fields))
+            self.validate_track_batch_event_ids(selected_tracks_bt_sim, self.sim_track_fields, f"sim batch {i}")
+            selected_tracks_sim = jax.device_put(selected_tracks_bt_sim)
+            evts_sim = self.get_batch_global_event_ids(dataloader_sim, i, selected_tracks_sim)
+            if not self.read_target:
+                selected_tracks_bt_tgt = target[i].reshape(-1, len(self.tgt_track_fields))
+                self.validate_track_batch_event_ids(selected_tracks_bt_tgt, self.tgt_track_fields, f"target batch {i}")
+                this_target = jax.device_put(selected_tracks_bt_tgt)
+            else:
+                this_target = target
+            ref_adcs, _, _, ref_pixel_z, ref_ticks, _, ref_event, _ = self.get_simulated_target(this_target, i, evts_sim, regen=False)
+
+            Q_t = np.asarray(adc2charge(ref_adcs, self.target_params), dtype=np.float64)
+            tk_t = np.asarray(ref_ticks).astype(np.int64)
+            ev_t = np.asarray(ref_event).astype(np.int64)
+            z_t = np.asarray(ref_pixel_z, dtype=np.float64)
+            ok = (ev_t >= 0) & (tk_t >= 0)
+            Q_t, tk_t, ev_t, z_t = Q_t[ok], tk_t[ok], ev_t[ok], z_t[ok]
+            self._acc(hist['tgt'], 'sumQ', np.bincount(tk_t, weights=Q_t))
+            self._acc(hist['tgt'], 'n', np.bincount(tk_t).astype(np.float64))
+            self._acc(hist['tgt'], 'sumZ', np.bincount(tk_t, weights=z_t))
+            self._acc(hist['tgt'], 'sumQ2', np.bincount(tk_t, weights=Q_t * Q_t))
+            coarse['tgt_sumQ'].append(np.bincount(tk_t // CB, weights=Q_t))
+            coarse['tgt_n'].append(np.bincount(tk_t // CB).astype(np.float64))
+            if ev_t.size and ev_t.max() >= n_tr:
+                logger.warning(f"batch {i}: target event index {ev_t.max()} >= max_tracks_stochastic {n_tr}; per-track sums are clipped as in the loss")
+                ev_t = np.minimum(ev_t, n_tr - 1)
+            sumQ_tgt_tr = np.bincount(ev_t, weights=Q_t, minlength=n_tr)[:n_tr]
+            sumQt_tgt_tr = np.bincount(ev_t, weights=Q_t * tk_t, minlength=n_tr)[:n_tr]
+            nhit_tgt_tr = np.bincount(ev_t, minlength=n_tr)[:n_tr]
+
+            sim_tr = {}
+            for s, prm in variants:
+                pred = self.sim_strategy.predict(prm, selected_tracks_sim, self.sim_track_fields, None)
+                valid = (pred['unique_pixels'] >= 0)
+                p = jnp.exp(pred['hit_prob']) * valid[:, None, None]          # (Npix, Nhits, Nticks)
+                Qg = adc2charge(pred['adcs_distrib'], prm)
+                pQ = p * Qg
+                ev_p = jnp.clip(pred['event'].astype(jnp.int32), 0, n_tr - 1)
+                pQ_pix = jnp.sum(pQ, axis=1)                                   # (Npix, Nticks)
+                sumQ_sim_tr = jax.ops.segment_sum(jnp.sum(pQ_pix, axis=1), ev_p, num_segments=n_tr)
+                tick_ax = jnp.arange(pQ_pix.shape[1])
+                sumQt_sim_tr = jax.ops.segment_sum(jnp.sum(pQ_pix * tick_ax[None, :], axis=1), ev_p, num_segments=n_tr)
+                eps = getattr(self.loss_strategy, 'per_track_scale_eps_ke', 1.0)
+                lo, hi = getattr(self.loss_strategy, 'per_track_scale_clip', (0.1, 10.0))
+                alpha = jnp.clip((jnp.asarray(sumQ_tgt_tr) + eps) / (sumQ_sim_tr + eps), lo, hi)
+                h_pq = np.asarray(jnp.sum(pQ_pix, axis=0), dtype=np.float64)
+                h_p = np.asarray(jnp.sum(p, axis=(0, 1)), dtype=np.float64)
+                h_pqa = np.asarray(jnp.sum(pQ_pix * alpha[ev_p][:, None], axis=0), dtype=np.float64)
+                self._acc(hist[s], 'sumPQ', h_pq)
+                self._acc(hist[s], 'sumP', h_p)
+                self._acc(hist[s], 'sumPQa', h_pqa)
+                cb_idx = np.arange(h_pq.size) // CB
+                coarse[f'sumPQ_{s}'].append(np.bincount(cb_idx, weights=h_pq))
+                coarse[f'sumP_{s}'].append(np.bincount(cb_idx, weights=h_p))
+                coarse[f'sumPQa_{s}'].append(np.bincount(cb_idx, weights=h_pqa))
+                sim_tr[s] = (np.asarray(sumQ_sim_tr, dtype=np.float64), np.asarray(sumQt_sim_tr, dtype=np.float64))
+
+            live = (nhit_tgt_tr > 0) | (sim_tr[variants[0][0]][0] > 0)
+            idx = np.nonzero(live)[0]
+            tracks['batch'].append(np.full(idx.size, i))
+            tracks['event'].append(idx)
+            tracks['sumQ_tgt'].append(sumQ_tgt_tr[idx])
+            tracks['tick_tgt'].append(sumQt_tgt_tr[idx] / np.maximum(sumQ_tgt_tr[idx], 1e-12))
+            tracks['nhit_tgt'].append(nhit_tgt_tr[idx])
+            for s, _ in variants:
+                sq, sqt = sim_tr[s]
+                tracks[f'sumQ_sim_{s}'].append(sq[idx])
+                tracks[f'tick_sim_{s}'].append(sqt[idx] / np.maximum(sq[idx], 1e-12))
+            logger.info(f"batch {i}: {idx.size} tracks, {Q_t.size} target hits, {time() - t0:.2f} s")
+
+            if (i + 1) % 25 == 0 or i == len(dataloader_sim) - 1:
+                nb = max(a.size for v in coarse.values() for a in v)
+                res = {'hist': hist, 'tracks': {k: np.concatenate(v) for k, v in tracks.items()},
+                       'coarse': {k: np.stack([np.pad(a, (0, nb - a.size)) for a in v]) for k, v in coarse.items()},
+                       'coarse_ticks': CB,
+                       'meta': {'lifetime_truth': tau0, 'inv_lifetime_shifts': self.inv_lifetime_shifts,
+                                't_sampling_us': float(self.current_params.t_sampling), 'n_batches_done': i + 1,
+                                'eval_params': {k: float(getattr(variants[0][1], k)) for k in
+                                                self.relevant_params_list + self.shift_no_fit + list(self.set_params)},
+                                'label': self.out_label}}
+                with open(out, 'wb') as f:
+                    pickle.dump(res, f)
+        logger.info(f"wrote {out}")
+        if os.path.exists('target_' + self.out_label):
+            shutil.rmtree('target_' + self.out_label, ignore_errors=True)
