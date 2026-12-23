@@ -246,6 +246,14 @@ elif [ "$CONF_A" == "A10" ]; then
     fi
 fi
 
+# USE_DENSITY_OVERRIDE=1 forces --use_dedx_density on the sim input, e.g. for
+# the B1 closure config so the sim uses the same flow dE/dx pipeline as the
+# tgtflow target. The label gets "_dens" so these runs stay distinguishable.
+if [ "${USE_DENSITY_OVERRIDE:-0}" = "1" ]; then
+    USE_DENSITY_FLAG="--use_dedx_density"
+    B_LABEL="${B_LABEL}_dens"
+fi
+
 
 # C: Normalization / Params
 if [ "$CONF_C" == "C1" ]; then

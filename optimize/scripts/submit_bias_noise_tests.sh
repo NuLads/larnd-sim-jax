@@ -20,6 +20,11 @@
 #     chgdrift (only when named) no fit: target vs sim charge per drift tick at
 #            the fix1p truth, sim also at 1/τ shifted by −1.9e-5 and +4.0e-5 µs⁻¹
 #            (fit_type chargedrift, test_name chargedrift)           (RUN_TAG _xcd)
+#     chgclos  (only when named) chgdrift with truth segments as the sim input
+#            (A2-B1, flow dE/dx forced on as in the target), seeds 1-5 (RUN_TAG _xcdclos)
+#     reco1p   (only when named) τ-only fit, Ab, kb, eField at truth, on each
+#            common-track reco input A10-{B8,B9,B10}, seeds 1-5     (RUN_TAG _xseg1)
+#     recocd   (only when named) chgdrift on A10-{B8,B9,B10}, seed 1  (RUN_TAG _xcd)
 #
 # Overrides go through the environment with --export=ALL (values containing
 # commas, like the LR JSON, cannot go through --export=VAR=value). The CLI
@@ -54,6 +59,23 @@ KB_TRUTH=(x 0.0490699771789552 0.05305967177854831 0.055324828155929894 0.061444
 EF_TRUTH=(x 0.4917022004702574 0.4935994902142004 0.5050797902574575 0.5467029839013677 0.47219931710897395)
 LT_TRUTH=(x 1856.7463349169636 259.6303332041501 1828.739992021641 1458.6341731041614 2202.6843042079654)
 
+# τ-only job with Ab, kb, eField held at the seed's truth in sim and target and
+# the τ target set explicitly (fix1p setup); 10k iterations, lrd schedule.
+#     submit_truth <arm> <CONFIG> <seed> "<extra example_run args>" [VAR=value ...]
+submit_truth() {
+    local arm=$1 cfg=$2 sd=$3 diag=$4; shift 4
+    local job
+    job=$(env -u LABEL_SUFFIX CONFIG="$cfg" NPAR_TAG=1par "$@" \
+          PARAMS_OVERRIDE=optimize/scripts/param_list_A2-B5-C2-D10_1par_lt.yaml \
+          "EXTRA_FIT_ARGS=--set_params Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]} eField ${EF_TRUTH[$sd]} --set_target_vals lifetime ${LT_TRUTH[$sd]}${diag}" \
+          ITERATIONS_OVERRIDE=10000 "LR_KW_OVERRIDE=$LRD_KW" \
+          sbatch --parsable --export=ALL --array="$sd" --job-name="fit_${arm}" \
+                 --output="$RUN_DIR/${arm}-%A_%a.out" optimize/scripts/start_fit_ABCD.sh </dev/null)
+    printf '%-8s %-10s %s\n' "$arm" "$job" "$cfg seed $sd Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]} eField ${EF_TRUTH[$sd]} tau ${LT_TRUTH[$sd]}" | tee -a "$RUN_DIR/jobs.txt"
+}
+CD_DIAG=" --diag_inv_lifetime_shifts 0,-1.9e-5,4.0e-5"
+CD_ENV=(FIT_TYPE=chargedrift TEST_NAME_OVERRIDE=chargedrift)
+
 for arm in "${ARMS[@]}"; do
     case "$arm" in
         scan)
@@ -86,23 +108,18 @@ for arm in "${ARMS[@]}"; do
                              --output="$RUN_DIR/fix1p-%A_%a.out" optimize/scripts/start_fit_ABCD.sh </dev/null)
                 printf '%-5s %-10s %s\n' fix1p "$job" "seed $sd Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]} eField ${EF_TRUTH[$sd]} tau ${LT_TRUTH[$sd]}" | tee -a "$RUN_DIR/jobs.txt"
             done ;;
-        fix1pa1|chgdrift)
-            for sd in 1 2 3 4 5; do
-                if [ "$arm" = fix1pa1 ]; then
-                    extra_env=(RUN_TAG=_xfix1a1 D10_ALPHA_MODE_OVERRIDE=off)
-                    diag=""
-                else
-                    extra_env=(RUN_TAG=_xcd FIT_TYPE=chargedrift TEST_NAME_OVERRIDE=chargedrift)
-                    diag=" --diag_inv_lifetime_shifts 0,-1.9e-5,4.0e-5"
-                fi
-                job=$(env -u LABEL_SUFFIX CONFIG=A2-B5-C2-D10 NPAR_TAG=1par "${extra_env[@]}" \
-                      PARAMS_OVERRIDE=optimize/scripts/param_list_A2-B5-C2-D10_1par_lt.yaml \
-                      "EXTRA_FIT_ARGS=--set_params Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]} eField ${EF_TRUTH[$sd]} --set_target_vals lifetime ${LT_TRUTH[$sd]}${diag}" \
-                      ITERATIONS_OVERRIDE=10000 "LR_KW_OVERRIDE=$LRD_KW" \
-                      sbatch --parsable --export=ALL --array="$sd" --job-name="fit_${arm}" \
-                             --output="$RUN_DIR/${arm}-%A_%a.out" optimize/scripts/start_fit_ABCD.sh </dev/null)
-                printf '%-8s %-10s %s\n' "$arm" "$job" "seed $sd Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]} eField ${EF_TRUTH[$sd]} tau ${LT_TRUTH[$sd]}" | tee -a "$RUN_DIR/jobs.txt"
+        fix1pa1)
+            for sd in 1 2 3 4 5; do submit_truth fix1pa1 A2-B5-C2-D10 "$sd" "" RUN_TAG=_xfix1a1 D10_ALPHA_MODE_OVERRIDE=off; done ;;
+        chgdrift)
+            for sd in 1 2 3 4 5; do submit_truth chgdrift A2-B5-C2-D10 "$sd" "$CD_DIAG" "${CD_ENV[@]}" RUN_TAG=_xcd; done ;;
+        chgclos)
+            for sd in 1 2 3 4 5; do submit_truth chgclos A2-B1-C2-D10 "$sd" "$CD_DIAG" "${CD_ENV[@]}" RUN_TAG=_xcdclos USE_DENSITY_OVERRIDE=1; done ;;
+        reco1p)
+            for b in B8 B9 B10; do
+                for sd in 1 2 3 4 5; do submit_truth "r1p${b}" "A10-${b}-C2-D10" "$sd" "" RUN_TAG=_xseg1; done
             done ;;
+        recocd)
+            for b in B8 B9 B10; do submit_truth "rcd${b}" "A10-${b}-C2-D10" 1 "$CD_DIAG" "${CD_ENV[@]}" RUN_TAG=_xcd; done ;;
         *) echo "unknown arm: $arm" >&2; exit 2 ;;
     esac
 done
