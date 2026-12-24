@@ -22,10 +22,14 @@
 #     dens4p   sim = truth segments with flow dE/dx(R) (tests the flow): 4-par (_odens)
 #     dens1p   same, τ only                                                 (_odens1)
 #     cddens   same, chargedrift                                            (_ocddens)
-#     reco4p   A10-{B8,B9,B10} 4-par                                        (_oseg)
-#     reco1p   A10-{B8,B9,B10} τ only                                       (_oseg1)
-#     recocd   A10-{B8,B9,B10} chargedrift, seed 1                          (_ocd)
-#   RECO_SET (env, default "B8 B9 B10") picks the reco inputs for the reco* arms.
+#     reco4p   A10-<reco> 4-par, for each reco in RECO_SET                  (_oseg)
+#     reco1p   A10-<reco> τ only                                            (_oseg1)
+#     recocd   A10-<reco> chargedrift, seed 1                               (_ocd)
+#   RECO_SET (env, default "B8") picks the reco inputs for the reco* arms:
+#     B8 line; B9 / B10 piecewise / Kalman with the end-only drift shift (bug);
+#     B11 / B12 piecewise / Kalman with the drift shift on every vertex, made by
+#     reco/scripts/run_driftfix_reco.sh. Second stage, once those files exist:
+#         RECO_SET="B11 B12" bash optimize/scripts/submit_tgtorig_tests.sh reco4p recocd
 #
 # chargedrift jobs are submitted first (about 20 min each); fits follow.
 set -euo pipefail
@@ -37,7 +41,7 @@ mkdir -p "$RUN_DIR" logs/fit_noise
 DEFAULT_ARMS=(chgdrift cdclos cddens recocd lrd fix2p fix1p fix1pa1 clos4p clos1p dens4p dens1p reco4p reco1p)
 ARMS=("$@")
 [ ${#ARMS[@]} -gt 0 ] || ARMS=("${DEFAULT_ARMS[@]}")
-read -r -a RECO_SET <<< "${RECO_SET:-B8 B9 B10}"
+read -r -a RECO_SET <<< "${RECO_SET:-B8}"
 
 export TGT_USE_DEDX_DENSITY=0      # explicit, independent of the script default
 LRD_KW='{"decay_rate": 0.01, "init_value": 0, "warmup_steps": 1000, "transition_steps": 3000, "transition_begin": 6000, "staircase": false}'

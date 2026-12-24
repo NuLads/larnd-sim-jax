@@ -23,7 +23,7 @@ EMPIRICAL_X_ADJUST = 0.2
 
 
 def _orient_polyline_stopping_last(polyline, Q, pts_arc_ref=None,
-                                   truth_stop=None):
+                                   truth_stop=None, drift_adjust="all"):
     """Orient a (3, 3) polyline so the stopping end is listed last. If
     `truth_stop` is provided, pick the end nearer the truth stop point
     (0% flip rate); otherwise fall back to the Q-based heuristic (~17.7%
@@ -42,18 +42,33 @@ def _orient_polyline_stopping_last(polyline, Q, pts_arc_ref=None,
         sign = identify_stopping_end(arc, Q)
     if sign < 0:
         poly = poly[::-1]
-    # Empirical drift adjustment, outward from each end along the drift axis.
-    s0 = np.sign(poly[0, 0]) if poly[0, 0] != 0 else 1.0
-    s2 = np.sign(poly[-1, 0]) if poly[-1, 0] != 0 else 1.0
-    poly[0, 0]  += EMPIRICAL_X_ADJUST * (-s0)   # push far end outward
-    poly[-1, 0] += EMPIRICAL_X_ADJUST * (-s2)   # push stop end outward
+    _apply_drift_adjust(poly, drift_adjust)
     return poly
+
+
+def _apply_drift_adjust(poly, mode):
+    """Empirical drift-axis shift of EMPIRICAL_X_ADJUST towards the cathode
+    (x = 0), in place. "all" shifts every vertex, i.e. the whole track, as the
+    straight-line reco does by shifting both ends of its single line. "ends"
+    shifts only the first and last vertex (behaviour before 2026-12-24): it
+    leaves the break point at the raw drift position, so the middle of the
+    track sat up to 0.14 cm towards the anode."""
+    s = np.sign(poly[:, 0])
+    s[s == 0] = 1.0
+    if mode == "all":
+        poly[:, 0] -= EMPIRICAL_X_ADJUST * s
+    elif mode == "ends":
+        poly[0, 0] -= EMPIRICAL_X_ADJUST * s[0]
+        poly[-1, 0] -= EMPIRICAL_X_ADJUST * s[-1]
+    elif mode != "none":
+        raise ValueError(f"drift_adjust must be all, ends or none, not {mode!r}")
 
 
 def run_piecewise(input_h5, output_h5, limit=None, start_range=0.0,
                  seg_step=0.01, min_hits_per_segment=5, n_breaks=25,
                  n_pix_cut=5, dbscan_eps=3.0, dbscan_min_samples=10,
-                 min_range=0.05, verbose_every=100, truth_h5=None):
+                 min_range=0.05, verbose_every=100, truth_h5=None,
+                 drift_adjust="all"):
     all_segs = []
     all_segs_raw = []    # pre-min_range filter — written alongside for diag
     n_proc = 0
@@ -79,7 +94,8 @@ def run_piecewise(input_h5, output_h5, limit=None, start_range=0.0,
             tstop = truth_stops.get(int(event_id)) if truth_stops is not None else None
             poly = _orient_polyline_stopping_last(fit["polyline"], sel["Q"],
                                                   pts_arc_ref=sel["pts"],
-                                                  truth_stop=tstop)
+                                                  truth_stop=tstop,
+                                                  drift_adjust=drift_adjust)
             # Project convention: each batch = one physical event = one track.
             # Use the physical event_id from the input (not the batch index),
             # so pwl/kalman outputs can be joined to truth and straight-line
@@ -161,6 +177,9 @@ def main():
                          "polyline using the min-range truth segment "
                          "(eliminates ~17.7%% stopping-end flip rate of "
                          "the Q-based heuristic).")
+    ap.add_argument("--drift_adjust", choices=["all", "ends", "none"], default="all",
+                    help="apply the empirical 0.2 cm drift shift to every vertex "
+                         "(default) or only the two end vertices (pre-2026-12-24 files).")
     args = ap.parse_args()
     run_piecewise(args.input, args.output, limit=args.limit,
                  start_range=args.start_range, seg_step=args.seg_step,
@@ -169,7 +188,8 @@ def main():
                  dbscan_eps=args.dbscan_eps,
                  dbscan_min_samples=args.dbscan_min_samples,
                  min_range=args.min_range,
-                 truth_h5=args.truth_h5)
+                 truth_h5=args.truth_h5,
+                 drift_adjust=args.drift_adjust)
 
 
 if __name__ == "__main__":

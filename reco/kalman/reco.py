@@ -14,13 +14,15 @@ from reco.common.end_id import (identify_stopping_end,
                                 load_truth_stops,
                                 load_truth_file_traj_ids)
 from reco.kalman.filter import kalman_smoothed_polyline
+from reco.piecewise.reco import _apply_drift_adjust
 
 
 # Empirical drift adjustment, same as the straight-line reco.
 EMPIRICAL_X_ADJUST = 0.2
 
 
-def _orient_polyline_stopping_last(polyline, Q, pts_arc_ref, truth_stop=None):
+def _orient_polyline_stopping_last(polyline, Q, pts_arc_ref, truth_stop=None,
+                                   drift_adjust="all"):
     poly = np.asarray(polyline, dtype=float).copy()
     if truth_stop is not None:
         sign = identify_stopping_end_truth(
@@ -32,18 +34,18 @@ def _orient_polyline_stopping_last(polyline, Q, pts_arc_ref, truth_stop=None):
         sign = identify_stopping_end(arc, Q)
     if sign < 0:
         poly = poly[::-1]
-    # Empirical drift adjustment on first & last vertices only.
-    s0 = np.sign(poly[0, 0]) if poly[0, 0] != 0 else 1.0
-    s_last = np.sign(poly[-1, 0]) if poly[-1, 0] != 0 else 1.0
-    poly[0,  0] += EMPIRICAL_X_ADJUST * (-s0)
-    poly[-1, 0] += EMPIRICAL_X_ADJUST * (-s_last)
+    # Empirical drift adjustment. "ends" (first and last vertex only) was the
+    # behaviour before 2026-12-24; it left the whole interior 0.16 cm towards
+    # the anode (about 1 µs early). "all" shifts the whole track.
+    _apply_drift_adjust(poly, drift_adjust)
     return poly
 
 
 def run_kalman(input_h5, output_h5, limit=None, start_range=0.0,
               seg_step=0.01, meas_sigma_cm=0.3, min_valid_bins=5,
               n_pix_cut=5, dbscan_eps=3.0, dbscan_min_samples=10,
-              min_range=0.05, verbose_every=100, truth_h5=None):
+              min_range=0.05, verbose_every=100, truth_h5=None,
+              drift_adjust="all"):
     all_segs = []
     all_segs_raw = []   # pre-min_range filter — for diag
     n_proc, n_skip = 0, 0
@@ -74,7 +76,8 @@ def run_kalman(input_h5, output_h5, limit=None, start_range=0.0,
             tstop = truth_stops.get(int(event_id)) if truth_stops is not None else None
             poly = _orient_polyline_stopping_last(poly, sel["Q"],
                                                   pts_arc_ref=sel["pts"],
-                                                  truth_stop=tstop)
+                                                  truth_stop=tstop,
+                                                  drift_adjust=drift_adjust)
             # Project convention: each batch = one physical event = one track.
             # Use the physical event_id from the input (not the batch index).
             # segment_id is left at the SEGMENT_DTYPE default of 0 for every
@@ -143,6 +146,9 @@ def main():
                          "If provided, orient the polyline using the "
                          "min-range truth segment (eliminates ~17.7%% "
                          "stopping-end flip rate of the Q-based heuristic).")
+    ap.add_argument("--drift_adjust", choices=["all", "ends", "none"], default="all",
+                    help="apply the empirical 0.2 cm drift shift to every vertex "
+                         "(default) or only the two end vertices (pre-2026-12-24 files).")
     args = ap.parse_args()
     run_kalman(args.input, args.output, limit=args.limit,
               start_range=args.start_range, seg_step=args.seg_step,
@@ -152,7 +158,8 @@ def main():
               dbscan_eps=args.dbscan_eps,
               dbscan_min_samples=args.dbscan_min_samples,
               min_range=args.min_range,
-              truth_h5=args.truth_h5)
+              truth_h5=args.truth_h5,
+              drift_adjust=args.drift_adjust)
 
 
 if __name__ == "__main__":

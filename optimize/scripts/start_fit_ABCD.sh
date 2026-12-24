@@ -247,6 +247,18 @@ elif [ "$CONF_A" == "A10" ]; then
         INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_kalman_seg_step_0.01cm_range_0.05cm_filtered_common9k.h5
         USE_DENSITY_FLAG="--use_dedx_density"
         B_LABEL="reco_kalman_dEdensity"
+    elif [ "$CONF_B" == "B11" ]; then
+        # Piecewise reco with the drift shift on every vertex (B9 shifted only
+        # the ends), same 9,134 tracks. reco/scripts/run_driftfix_reco.sh.
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_piecewise_driftall_seg_step_0.01cm_range_0.05cm_common9k.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_piecewise_dfix_dEdensity"
+    elif [ "$CONF_B" == "B12" ]; then
+        # Kalman reco with the drift shift on every vertex (B10 shifted only
+        # the ends), same 9,134 tracks. reco/scripts/run_driftfix_reco.sh.
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_kalman_driftall_seg_step_0.01cm_range_0.05cm_common9k.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_kalman_dfix_dEdensity"
     fi
 fi
 
@@ -284,7 +296,7 @@ elif [ "$CONF_C" == "C2" ]; then
     elif [ "$CONF_B" == "B6" ]; then
     	PARAMS=optimize/scripts/param_list_main_reco.yaml
 	LR_LABEL="1"
-    elif [ "$CONF_B" == "B7" ] || [ "$CONF_B" == "B8" ] || [ "$CONF_B" == "B9" ] || [ "$CONF_B" == "B10" ]; then
+    elif [ "$CONF_B" == "B7" ] || [ "$CONF_B" == "B8" ] || [ "$CONF_B" == "B9" ] || [ "$CONF_B" == "B10" ] || [ "$CONF_B" == "B11" ] || [ "$CONF_B" == "B12" ]; then
     	PARAMS=optimize/scripts/param_list_main_reco.yaml
 	LR_LABEL="1"
     fi
