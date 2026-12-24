@@ -228,7 +228,11 @@ elif [ "$CONF_A" == "A9" ]; then
     fi
 # A10: the three recos restricted to the same 9,134 tracks (see A10 above).
 elif [ "$CONF_A" == "A10" ]; then
-    if [ "$CONF_B" == "B8" ]; then
+    if [ "$CONF_B" == "B1" ]; then
+        # Closure on the common tracks: sim input = the A10 truth segments.
+        INPUT_FILE_SIM=$INPUT_FILE_TGT
+        B_LABEL="closure"
+    elif [ "$CONF_B" == "B8" ]; then
         # Straight-line reco (= B5 input), common subset.
         INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_max_evt_37815_reco_pos_dE_seg_step_0.01cm_range_0.05cm_common9k.h5
         USE_DENSITY_FLAG="--use_dedx_density"
@@ -520,10 +524,12 @@ case "$OPTIMIZER_FN" in
 esac
 
 # ---------- Target dEdx pipeline (closure-test override) ----------
-# Default: original per-segment dEdx (use_dedx_density=False, histogram).
-# Flip to "1" + "flow" for a sim-vs-sim closure test — then target uses the
-# same flow density as the sim and any residual τ bias is NOT a pipeline systematic.
-TGT_USE_DEDX_DENSITY="${TGT_USE_DEDX_DENSITY:-1}"      # "0" | "1"
+# Default: original per-segment dEdx from the input file (use_dedx_density=False,
+# tag tgtorig), as real data would be. Set TGT_USE_DEDX_DENSITY=1 (+ "flow") for
+# a sim-vs-sim closure test: the target then takes the flow mean E[n_e | R] from
+# the truth residual range, so flow mismodelling and dE/dx fluctuations cancel.
+# (The default was "1" from the 8a1a0ba tree sync until 2026-12-24.)
+TGT_USE_DEDX_DENSITY="${TGT_USE_DEDX_DENSITY:-0}"      # "0" | "1"
 TGT_DEDX_DENSITY_MODE="${TGT_DEDX_DENSITY_MODE:-flow}"  # "histogram" | "flow"
 
 # Label tag — makes closure-test outputs distinguishable from production fits

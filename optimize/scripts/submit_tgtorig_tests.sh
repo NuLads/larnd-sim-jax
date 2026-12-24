@@ -1,0 +1,112 @@
+#!/bin/bash
+# Rerun the lifetime-bias test sequence with the target built from the input
+# per-segment dE/dx (tgtorig, start_fit_ABCD.sh default since 2026-12-24)
+# instead of the flow mean given the truth residual range (tgtflow).
+#
+# Every fit uses the best tested setup: A?-B?-C2-D10, PreAdam, per-track α
+# (log-prior σ 0.10), marginal_llhd with σ_Q 5 ke, sigmoid on τ, 10k
+# iterations with the LR held to 7k then decayed to 1 % at 10k (_xlrd), seeds
+# tgtsd1..5. Run from the repo root on S3DF in a login shell:
+#     bash optimize/scripts/submit_tgtorig_tests.sh [arm ...]
+# With no arguments the arms in DEFAULT_ARMS are submitted. Arms (RUN_TAG):
+#   14.6k straight-line sample, A2-B5
+#     lrd      4-par fit                                            (_olrd)
+#     fix2p    eField + τ; Ab, kb at truth                          (_ofix)
+#     fix1p    τ only; Ab, kb, eField at truth                      (_ofix1)
+#     fix1pa1  τ only, per-track α off (α ≡ 1)                      (_ofix1a1)
+#     chgdrift no fit: target vs sim charge per drift tick at truth (_ocd)
+#   9,134 common tracks, A10
+#     clos4p   closure, sim = truth segments, per-segment dE/dx: 4-par      (_oclos)
+#     clos1p   same, τ only                                                 (_oclos1)
+#     cdclos   same, chargedrift                                            (_ocdclos)
+#     dens4p   sim = truth segments with flow dE/dx(R) (tests the flow): 4-par (_odens)
+#     dens1p   same, τ only                                                 (_odens1)
+#     cddens   same, chargedrift                                            (_ocddens)
+#     reco4p   A10-{B8,B9,B10} 4-par                                        (_oseg)
+#     reco1p   A10-{B8,B9,B10} τ only                                       (_oseg1)
+#     recocd   A10-{B8,B9,B10} chargedrift, seed 1                          (_ocd)
+#   RECO_SET (env, default "B8 B9 B10") picks the reco inputs for the reco* arms.
+#
+# chargedrift jobs are submitted first (about 20 min each); fits follow.
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+SHA=$(git rev-parse --short HEAD)
+RUN_DIR="remote_runs/$(date +%Y%m%d-%H%M%S)_${SHA}_tgtorig"
+mkdir -p "$RUN_DIR" logs/fit_noise
+DEFAULT_ARMS=(chgdrift cdclos cddens recocd lrd fix2p fix1p fix1pa1 clos4p clos1p dens4p dens1p reco4p reco1p)
+ARMS=("$@")
+[ ${#ARMS[@]} -gt 0 ] || ARMS=("${DEFAULT_ARMS[@]}")
+read -r -a RECO_SET <<< "${RECO_SET:-B8 B9 B10}"
+
+export TGT_USE_DEDX_DENSITY=0      # explicit, independent of the script default
+LRD_KW='{"decay_rate": 0.01, "init_value": 0, "warmup_steps": 1000, "transition_steps": 3000, "transition_begin": 6000, "staircase": false}'
+{ echo "commit: $SHA"; echo "branch: $(git rev-parse --abbrev-ref HEAD)"; echo "date: $(date "+%Y-%m-%dT%H:%M:%S%z")";
+  echo "target: tgtorig (TGT_USE_DEDX_DENSITY=0)"; echo "arms: ${ARMS[*]}"; echo "reco set: ${RECO_SET[*]}"; } > "$RUN_DIR/meta.txt"
+
+AB_TRUTH=(x 0.7800114374817345 0.834966247787871 0.8090904738912944 0.8772684359964884 0.8006719155339427)
+KB_TRUTH=(x 0.0490699771789552 0.05305967177854831 0.055324828155929894 0.06144447981023095 0.06755832723813765)
+EF_TRUTH=(x 0.4917022004702574 0.4935994902142004 0.5050797902574575 0.5467029839013677 0.47219931710897395)
+LT_TRUTH=(x 1856.7463349169636 259.6303332041501 1828.739992021641 1458.6341731041614 2202.6843042079654)
+
+log() { printf '%-9s %-10s %s\n' "$1" "$2" "$3" | tee -a "$RUN_DIR/jobs.txt"; }
+
+# 4-par fit, seeds 1-5 as one array job.   fit4 <arm> <CONFIG> [VAR=value ...]
+fit4() {
+    local arm=$1 cfg=$2; shift 2
+    local job
+    job=$(env -u LABEL_SUFFIX CONFIG="$cfg" "$@" ITERATIONS_OVERRIDE=10000 "LR_KW_OVERRIDE=$LRD_KW" \
+          sbatch --parsable --export=ALL --job-name="fo_${arm}" \
+                 --output="$RUN_DIR/${arm}-%A_%a.out" optimize/scripts/start_fit_ABCD.sh </dev/null)
+    log "$arm" "$job" "$cfg seeds 1-5 $*"
+}
+
+# eField + τ, Ab, kb at truth.   fit2 <arm> <CONFIG> <seed> [VAR=value ...]
+fit2() {
+    local arm=$1 cfg=$2 sd=$3; shift 3
+    local job
+    job=$(env -u LABEL_SUFFIX CONFIG="$cfg" NPAR_TAG=2par "$@" \
+          PARAMS_OVERRIDE=optimize/scripts/param_list_A2-B5-C2-D10_2par_eF_lt.yaml \
+          "EXTRA_FIT_ARGS=--set_params Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]}" \
+          ITERATIONS_OVERRIDE=10000 "LR_KW_OVERRIDE=$LRD_KW" \
+          sbatch --parsable --export=ALL --array="$sd" --job-name="fo_${arm}" \
+                 --output="$RUN_DIR/${arm}-%A_%a.out" optimize/scripts/start_fit_ABCD.sh </dev/null)
+    log "$arm" "$job" "$cfg seed $sd Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]} $*"
+}
+
+# τ only (or chargedrift with diag args), Ab, kb, eField at truth, τ target set.
+#     fit1 <arm> <CONFIG> <seed> "<extra example_run args>" [VAR=value ...]
+fit1() {
+    local arm=$1 cfg=$2 sd=$3 diag=$4; shift 4
+    local job
+    job=$(env -u LABEL_SUFFIX CONFIG="$cfg" NPAR_TAG=1par "$@" \
+          PARAMS_OVERRIDE=optimize/scripts/param_list_A2-B5-C2-D10_1par_lt.yaml \
+          "EXTRA_FIT_ARGS=--set_params Ab ${AB_TRUTH[$sd]} kb ${KB_TRUTH[$sd]} eField ${EF_TRUTH[$sd]} --set_target_vals lifetime ${LT_TRUTH[$sd]}${diag}" \
+          ITERATIONS_OVERRIDE=10000 "LR_KW_OVERRIDE=$LRD_KW" \
+          sbatch --parsable --export=ALL --array="$sd" --job-name="fo_${arm}" \
+                 --output="$RUN_DIR/${arm}-%A_%a.out" optimize/scripts/start_fit_ABCD.sh </dev/null)
+    log "$arm" "$job" "$cfg seed $sd tau ${LT_TRUTH[$sd]} $*"
+}
+CD_DIAG=" --diag_inv_lifetime_shifts 0,-1.9e-5,4.0e-5"
+CD_ENV=(FIT_TYPE=chargedrift TEST_NAME_OVERRIDE=chargedrift)
+
+for arm in "${ARMS[@]}"; do
+    case "$arm" in
+        lrd)      fit4 lrd A2-B5-C2-D10 RUN_TAG=_olrd ;;
+        fix2p)    for sd in 1 2 3 4 5; do fit2 fix2p A2-B5-C2-D10 "$sd" RUN_TAG=_ofix; done ;;
+        fix1p)    for sd in 1 2 3 4 5; do fit1 fix1p A2-B5-C2-D10 "$sd" "" RUN_TAG=_ofix1; done ;;
+        fix1pa1)  for sd in 1 2 3 4 5; do fit1 fix1pa1 A2-B5-C2-D10 "$sd" "" RUN_TAG=_ofix1a1 D10_ALPHA_MODE_OVERRIDE=off; done ;;
+        chgdrift) for sd in 1 2 3 4 5; do fit1 chgdrift A2-B5-C2-D10 "$sd" "$CD_DIAG" "${CD_ENV[@]}" RUN_TAG=_ocd; done ;;
+        clos4p)   fit4 clos4p A10-B1-C2-D10 RUN_TAG=_oclos ;;
+        clos1p)   for sd in 1 2 3 4 5; do fit1 clos1p A10-B1-C2-D10 "$sd" "" RUN_TAG=_oclos1; done ;;
+        cdclos)   for sd in 1 2 3 4 5; do fit1 cdclos A10-B1-C2-D10 "$sd" "$CD_DIAG" "${CD_ENV[@]}" RUN_TAG=_ocdclos; done ;;
+        dens4p)   fit4 dens4p A10-B1-C2-D10 RUN_TAG=_odens USE_DENSITY_OVERRIDE=1 ;;
+        dens1p)   for sd in 1 2 3 4 5; do fit1 dens1p A10-B1-C2-D10 "$sd" "" RUN_TAG=_odens1 USE_DENSITY_OVERRIDE=1; done ;;
+        cddens)   for sd in 1 2 3 4 5; do fit1 cddens A10-B1-C2-D10 "$sd" "$CD_DIAG" "${CD_ENV[@]}" RUN_TAG=_ocddens USE_DENSITY_OVERRIDE=1; done ;;
+        reco4p)   for b in "${RECO_SET[@]}"; do fit4 "r4p${b}" "A10-${b}-C2-D10" RUN_TAG=_oseg; done ;;
+        reco1p)   for b in "${RECO_SET[@]}"; do for sd in 1 2 3 4 5; do fit1 "r1p${b}" "A10-${b}-C2-D10" "$sd" "" RUN_TAG=_oseg1; done; done ;;
+        recocd)   for b in "${RECO_SET[@]}"; do fit1 "rcd${b}" "A10-${b}-C2-D10" 1 "$CD_DIAG" "${CD_ENV[@]}" RUN_TAG=_ocd; done ;;
+        *) echo "unknown arm: $arm" >&2; exit 2 ;;
+    esac
+done
+echo "run dir: $RUN_DIR"
