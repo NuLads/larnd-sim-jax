@@ -127,6 +127,13 @@ elif [ "$CONF_A" == "A10" ]; then
     INPUT_FILE_TGT=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_range_0.05cm_match_piecewise_common9k.h5
     CHOP_FLAG="--no_chop"
     DX_LABEL="stopp_dx0.01_com9k"
+# A11: A10 minus the proton tracks at the cathode (crossing x = 0 or stopping within
+# 1 cm of it; 487 of 9,134), whose truth residual range leaves out the cathode gap.
+# 8,647 tracks. Built with optimize/scripts/make_nocathode_inputs.py. Pair with B1 / B8.
+elif [ "$CONF_A" == "A11" ]; then
+    INPUT_FILE_TGT=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_range_0.05cm_match_piecewise_common9k_nocathode.h5
+    CHOP_FLAG="--no_chop"
+    DX_LABEL="stopp_dx0.01_com9k_nocath"
 fi
 
 # B: SIM Input File
@@ -259,6 +266,18 @@ elif [ "$CONF_A" == "A10" ]; then
         INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_kalman_driftall_seg_step_0.01cm_range_0.05cm_common9k.h5
         USE_DENSITY_FLAG="--use_dedx_density"
         B_LABEL="reco_kalman_dfix_dEdensity"
+    fi
+# A11: the A10 inputs without the cathode tracks (see A11 above).
+elif [ "$CONF_A" == "A11" ]; then
+    if [ "$CONF_B" == "B1" ]; then
+        # Closure: sim input = the A11 truth segments.
+        INPUT_FILE_SIM=$INPUT_FILE_TGT
+        B_LABEL="closure"
+    elif [ "$CONF_B" == "B8" ]; then
+        # Straight-line reco, same 8,647 tracks.
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_max_evt_37815_reco_pos_dE_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_line_dEdensity"
     fi
 fi
 

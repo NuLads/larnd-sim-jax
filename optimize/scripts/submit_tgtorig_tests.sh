@@ -25,6 +25,11 @@
 #     reco4p   A10-<reco> 4-par, for each reco in RECO_SET                  (_oseg)
 #     reco1p   A10-<reco> τ only                                            (_oseg1)
 #     recocd   A10-<reco> chargedrift, seed 1                               (_ocd)
+#     clos4pa1 / dens4pa1 / reco4pa1   the same 4-par arms with per-track α off  (_oclosa1 / _odensa1 / _osega1)
+#   8,647 tracks, A11 = A10 minus the tracks at the cathode (R too short there)
+#     nclos4p / nclos4pa1   exact closure, 4-par, α on / off                    (_nclos / _nclosa1)
+#     ndens4p / ndens4pa1   flow on truth, 4-par, α on / off                    (_ndens / _ndensa1)
+#     nseg4p  / nseg4pa1    line reco (A11-B8), 4-par, α on / off               (_nseg  / _nsega1)
 #   RECO_SET (env, default "B8") picks the reco inputs for the reco* arms:
 #     B8 line; B9 / B10 piecewise / Kalman with the end-only drift shift (bug);
 #     B11 / B12 piecewise / Kalman with the drift shift on every vertex, made by
@@ -110,6 +115,15 @@ for arm in "${ARMS[@]}"; do
         reco4p)   for b in "${RECO_SET[@]}"; do fit4 "r4p${b}" "A10-${b}-C2-D10" RUN_TAG=_oseg; done ;;
         reco1p)   for b in "${RECO_SET[@]}"; do for sd in 1 2 3 4 5; do fit1 "r1p${b}" "A10-${b}-C2-D10" "$sd" "" RUN_TAG=_oseg1; done; done ;;
         recocd)   for b in "${RECO_SET[@]}"; do fit1 "rcd${b}" "A10-${b}-C2-D10" 1 "$CD_DIAG" "${CD_ENV[@]}" RUN_TAG=_ocd; done ;;
+        clos4pa1)  fit4 clos4pa1 A10-B1-C2-D10 RUN_TAG=_oclosa1 D10_ALPHA_MODE_OVERRIDE=off ;;
+        dens4pa1)  fit4 dens4pa1 A10-B1-C2-D10 RUN_TAG=_odensa1 USE_DENSITY_OVERRIDE=1 D10_ALPHA_MODE_OVERRIDE=off ;;
+        reco4pa1)  for b in "${RECO_SET[@]}"; do fit4 "r4p${b}a1" "A10-${b}-C2-D10" RUN_TAG=_osega1 D10_ALPHA_MODE_OVERRIDE=off; done ;;
+        nclos4p)   fit4 nclos4p   A11-B1-C2-D10 RUN_TAG=_nclos ;;
+        nclos4pa1) fit4 nclos4pa1 A11-B1-C2-D10 RUN_TAG=_nclosa1 D10_ALPHA_MODE_OVERRIDE=off ;;
+        ndens4p)   fit4 ndens4p   A11-B1-C2-D10 RUN_TAG=_ndens USE_DENSITY_OVERRIDE=1 ;;
+        ndens4pa1) fit4 ndens4pa1 A11-B1-C2-D10 RUN_TAG=_ndensa1 USE_DENSITY_OVERRIDE=1 D10_ALPHA_MODE_OVERRIDE=off ;;
+        nseg4p)    fit4 nseg4p    A11-B8-C2-D10 RUN_TAG=_nseg ;;
+        nseg4pa1)  fit4 nseg4pa1  A11-B8-C2-D10 RUN_TAG=_nsega1 D10_ALPHA_MODE_OVERRIDE=off ;;
         *) echo "unknown arm: $arm" >&2; exit 2 ;;
     esac
 done
