@@ -42,7 +42,15 @@ def select_primary_cluster(pts, Q, tk, eps=3.0, min_samples=10, n_pix_cut=5) -> 
     """Run DBSCAN; return the largest cluster (by #pixels) above the pixel-cut
     threshold, deduplicated to one hit per (y, z) pixel.
 
-    Returns dict with keys: pts, Q, tk  (filtered)  or None if no good cluster.
+    The deduplication keeps the latest hit of each pixel (closest to the
+    cathode). On a track steep in drift a pixel records several hits along
+    the drift direction, so the deduplicated set is missing the anode-side
+    stretch of each pixel, and the track's anode-side end in particular.
+    The full cluster is therefore also returned (``*_all``) for callers that
+    need the track ends.
+
+    Returns dict with keys: pts, Q, tk (deduplicated) and pts_all, Q_all,
+    tk_all (every hit of the cluster), or None if no good cluster.
     """
     pts = np.asarray(pts, dtype=float)
     if pts.ndim != 2 or pts.shape[0] < max(1, int(min_samples)):
@@ -75,4 +83,5 @@ def select_primary_cluster(pts, Q, tk, eps=3.0, min_samples=10, n_pix_cut=5) -> 
     ct_Q = Q[mask]
     ct_tk = tk[mask]
     keep = max_q_by_yz(ct_pts, ct_Q, ct_tk, y_col=1, z_col=2, mode="t")
-    return dict(pts=ct_pts[keep], Q=ct_Q[keep], tk=ct_tk[keep])
+    return dict(pts=ct_pts[keep], Q=ct_Q[keep], tk=ct_tk[keep],
+                pts_all=ct_pts, Q_all=ct_Q, tk_all=ct_tk)

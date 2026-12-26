@@ -30,6 +30,8 @@
 #     nclos4p / nclos4pa1   exact closure, 4-par, α on / off                    (_nclos / _nclosa1)
 #     ndens4p / ndens4pa1   flow on truth, 4-par, α on / off                    (_ndens / _ndensa1)
 #     nseg4p  / nseg4pa1    line reco (A11-B8), 4-par, α on / off               (_nseg  / _nsega1)
+#     nlac4p  / nlac4pa1    line reco with the anode-end correction (A11-B13),
+#                           4-par, α on / off; needs reco/scripts/run_line_anodecal_reco.sh first (_nlac / _nlaca1)
 #   7,135 tracks, A12 = A11 with |cos(angle to drift)| < 0.6 (line reco loses the
 #   anode-side end of steeper tracks)
 #     c6clos4p / c6clos4pa1 exact closure, 4-par, α on / off                    (_c6clos / _c6closa1)
@@ -129,6 +131,8 @@ for arm in "${ARMS[@]}"; do
         ndens4pa1) fit4 ndens4pa1 A11-B1-C2-D10 RUN_TAG=_ndensa1 USE_DENSITY_OVERRIDE=1 D10_ALPHA_MODE_OVERRIDE=off ;;
         nseg4p)    fit4 nseg4p    A11-B8-C2-D10 RUN_TAG=_nseg ;;
         nseg4pa1)  fit4 nseg4pa1  A11-B8-C2-D10 RUN_TAG=_nsega1 D10_ALPHA_MODE_OVERRIDE=off ;;
+        nlac4p)     fit4 nlac4p     A11-B13-C2-D10 RUN_TAG=_nlac ;;
+        nlac4pa1)   fit4 nlac4pa1   A11-B13-C2-D10 RUN_TAG=_nlaca1 D10_ALPHA_MODE_OVERRIDE=off ;;
         c6clos4p)   fit4 c6clos4p   A12-B1-C2-D10 RUN_TAG=_c6clos ;;
         c6clos4pa1) fit4 c6clos4pa1 A12-B1-C2-D10 RUN_TAG=_c6closa1 D10_ALPHA_MODE_OVERRIDE=off ;;
         c6dens4p)   fit4 c6dens4p   A12-B1-C2-D10 RUN_TAG=_c6dens USE_DENSITY_OVERRIDE=1 ;;
