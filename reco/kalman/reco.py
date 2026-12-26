@@ -15,14 +15,12 @@ from reco.common.end_id import (identify_stopping_end,
                                 load_truth_file_traj_ids)
 from reco.kalman.filter import kalman_smoothed_polyline
 from reco.piecewise.reco import _apply_drift_adjust
-
-
-# Empirical drift adjustment, same as the straight-line reco.
-EMPIRICAL_X_ADJUST = 0.2
+from reco.common.drift_shift import (EMPIRICAL_X_ADJUST, MODES as DRIFT_MODES,
+                                     load_drift_calib)
 
 
 def _orient_polyline_stopping_last(polyline, Q, pts_arc_ref, truth_stop=None,
-                                   drift_adjust="all"):
+                                   drift_adjust="all", drift_calib=None):
     poly = np.asarray(polyline, dtype=float).copy()
     if truth_stop is not None:
         sign = identify_stopping_end_truth(
@@ -36,8 +34,9 @@ def _orient_polyline_stopping_last(polyline, Q, pts_arc_ref, truth_stop=None,
         poly = poly[::-1]
     # Empirical drift adjustment. "ends" (first and last vertex only) was the
     # behaviour before 2026-12-24; it left the whole interior 0.16 cm towards
-    # the anode (about 1 µs early). "all" shifts the whole track.
-    _apply_drift_adjust(poly, drift_adjust)
+    # the anode (about 1 µs early). "all" shifts the whole track; "calib" uses
+    # the MC-calibrated latest-hit offset (reco/common/drift_shift.py).
+    _apply_drift_adjust(poly, drift_adjust, drift_calib)
     return poly
 
 
@@ -45,7 +44,9 @@ def run_kalman(input_h5, output_h5, limit=None, start_range=0.0,
               seg_step=0.01, meas_sigma_cm=0.3, min_valid_bins=5,
               n_pix_cut=5, dbscan_eps=3.0, dbscan_min_samples=10,
               min_range=0.05, verbose_every=100, truth_h5=None,
-              drift_adjust="all"):
+              drift_adjust="all", drift_calib=None, events=None):
+    dcal = load_drift_calib(drift_calib) if drift_calib else None
+    keep_events = None if events is None else set(int(e) for e in events)
     all_segs = []
     all_segs_raw = []   # pre-min_range filter — for diag
     n_proc, n_skip = 0, 0
@@ -57,6 +58,8 @@ def run_kalman(input_h5, output_h5, limit=None, start_range=0.0,
         print(f"  [kalman] loaded {len(truth_ftids)} truth file_traj_ids for joining")
     t0 = time.time()
     for i_batch, event_id, pts, Q, tk in iter_tracks(input_h5, limit=limit):
+        if keep_events is not None and int(event_id) not in keep_events:
+            continue
         sel = select_primary_cluster(pts, Q, tk, eps=dbscan_eps,
                                      min_samples=dbscan_min_samples,
                                      n_pix_cut=n_pix_cut)
@@ -77,7 +80,8 @@ def run_kalman(input_h5, output_h5, limit=None, start_range=0.0,
             poly = _orient_polyline_stopping_last(poly, sel["Q"],
                                                   pts_arc_ref=sel["pts"],
                                                   truth_stop=tstop,
-                                                  drift_adjust=drift_adjust)
+                                                  drift_adjust=drift_adjust,
+                                                  drift_calib=dcal)
             # Project convention: each batch = one physical event = one track.
             # Use the physical event_id from the input (not the batch index).
             # segment_id is left at the SEGMENT_DTYPE default of 0 for every
@@ -119,7 +123,7 @@ def run_kalman(input_h5, output_h5, limit=None, start_range=0.0,
         raw_path = _os.path.splitext(output_h5)[0] + "_raw.h5"
         write_segments(raw_path, np.concatenate(all_segs_raw))
         print(f"  [kalman] also wrote raw (pre-min_range) → {raw_path}")
-    print(f"  [kalman] wrote {len(out):,} segments from {n_proc} tracks "
+    print(f"  [kalman] drift={drift_adjust} ({drift_calib}): wrote {len(out):,} segments from {n_proc} tracks "
           f"(skipped {n_skip}) in {time.time() - t0:.1f}s → {output_h5}")
 
 
@@ -146,10 +150,19 @@ def main():
                          "If provided, orient the polyline using the "
                          "min-range truth segment (eliminates ~17.7%% "
                          "stopping-end flip rate of the Q-based heuristic).")
-    ap.add_argument("--drift_adjust", choices=["all", "ends", "none"], default="all",
-                    help="apply the empirical 0.2 cm drift shift to every vertex "
-                         "(default) or only the two end vertices (pre-2026-12-24 files).")
+    ap.add_argument("--drift_adjust", choices=DRIFT_MODES, default="all",
+                    help="drift correction: 0.2 cm on every vertex (all, default), on the two "
+                         "end vertices only (ends, pre-2026-12-24 files), none, or MC-calibrated (calib).")
+    ap.add_argument("--events_from", default=None,
+                    help="segments .h5 whose event_ids restrict the tracks processed")
+    ap.add_argument("--drift_calib", default=None,
+                    help="CSV from reco/common/calibrate_drift_shift.py (for --drift_adjust calib)")
     args = ap.parse_args()
+    events = None
+    if args.events_from:
+        import h5py
+        with h5py.File(args.events_from, "r") as f:
+            events = np.unique(f["segments"]["event_id"][:])
     run_kalman(args.input, args.output, limit=args.limit,
               start_range=args.start_range, seg_step=args.seg_step,
               meas_sigma_cm=args.meas_sigma_cm,
@@ -159,7 +172,8 @@ def main():
               dbscan_min_samples=args.dbscan_min_samples,
               min_range=args.min_range,
               truth_h5=args.truth_h5,
-              drift_adjust=args.drift_adjust)
+              drift_adjust=args.drift_adjust, drift_calib=args.drift_calib,
+              events=events)
 
 
 if __name__ == "__main__":

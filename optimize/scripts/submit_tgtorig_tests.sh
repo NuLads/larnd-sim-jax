@@ -32,6 +32,11 @@
 #     nseg4p  / nseg4pa1    line reco (A11-B8), 4-par, α on / off               (_nseg  / _nsega1)
 #     nlac4p  / nlac4pa1    line reco with the anode-end correction (A11-B13),
 #                           4-par, α on / off; needs reco/scripts/run_line_anodecal_reco.sh first (_nlac / _nlaca1)
+#     ncdclos / ncddens     chargedrift (no fit, true parameters), seed 1: exact closure / flow on truth,
+#                           the flow run also at 1/τ shifted by -1.9e-5 and +4e-5 µs⁻¹  (_ncdclos / _ncddens)
+#     ncdreco               chargedrift, seed 1, for the six recos A11-B14 … B19 (line, piecewise,
+#                           Kalman × 0.2 cm / calibrated drift shift); needs
+#                           reco/scripts/run_driftcal_compare_reco.sh first            (_ncd)
 #   7,135 tracks, A12 = A11 with |cos(angle to drift)| < 0.6 (line reco loses the
 #   anode-side end of steeper tracks)
 #     c6clos4p / c6clos4pa1 exact closure, 4-par, α on / off                    (_c6clos / _c6closa1)
@@ -130,6 +135,9 @@ for arm in "${ARMS[@]}"; do
         ndens4p)   fit4 ndens4p   A11-B1-C2-D10 RUN_TAG=_ndens USE_DENSITY_OVERRIDE=1 ;;
         ndens4pa1) fit4 ndens4pa1 A11-B1-C2-D10 RUN_TAG=_ndensa1 USE_DENSITY_OVERRIDE=1 D10_ALPHA_MODE_OVERRIDE=off ;;
         nseg4p)    fit4 nseg4p    A11-B8-C2-D10 RUN_TAG=_nseg ;;
+        ncdclos)   fit1 ncdclos A11-B1-C2-D10 1 "" "${CD_ENV[@]}" RUN_TAG=_ncdclos ;;
+        ncddens)   fit1 ncddens A11-B1-C2-D10 1 "$CD_DIAG" "${CD_ENV[@]}" RUN_TAG=_ncddens USE_DENSITY_OVERRIDE=1 ;;
+        ncdreco)   for b in B14 B15 B16 B17 B18 B19; do fit1 "ncd${b}" "A11-${b}-C2-D10" 1 "" "${CD_ENV[@]}" RUN_TAG=_ncd; done ;;
         nseg4pa1)  fit4 nseg4pa1  A11-B8-C2-D10 RUN_TAG=_nsega1 D10_ALPHA_MODE_OVERRIDE=off ;;
         nlac4p)     fit4 nlac4p     A11-B13-C2-D10 RUN_TAG=_nlac ;;
         nlac4pa1)   fit4 nlac4pa1   A11-B13-C2-D10 RUN_TAG=_nlaca1 D10_ALPHA_MODE_OVERRIDE=off ;;

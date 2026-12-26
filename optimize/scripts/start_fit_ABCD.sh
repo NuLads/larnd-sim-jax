@@ -291,6 +291,40 @@ elif [ "$CONF_A" == "A11" ]; then
         INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_line_anodecal_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
         USE_DENSITY_FLAG="--use_dedx_density"
         B_LABEL="reco_line_acal_dEdensity"
+    # B14-B19: line, piecewise and Kalman reco from one code version on the same
+    # 8,647 tracks, each with the constant 0.2 cm drift shift and with the
+    # MC-calibrated latest-hit offset by |cos| and drift distance
+    # (reco/common/drift_shift.py, reco/common/drift_shift_calib.csv).
+    elif [ "$CONF_B" == "B14" ]; then
+        # Straight line, constant 0.2 cm drift shift (reco/scripts/run_driftcal_compare_reco.sh).
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_line_d02_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_line_d02_dEdensity"
+    elif [ "$CONF_B" == "B15" ]; then
+        # Straight line, MC-calibrated drift shift (reco/scripts/run_driftcal_compare_reco.sh).
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_line_dcal_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_line_dcal_dEdensity"
+    elif [ "$CONF_B" == "B16" ]; then
+        # Piecewise, constant 0.2 cm drift shift (reco/scripts/run_driftcal_compare_reco.sh).
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_piecewise_d02_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_pwl_d02_dEdensity"
+    elif [ "$CONF_B" == "B17" ]; then
+        # Piecewise, MC-calibrated drift shift (reco/scripts/run_driftcal_compare_reco.sh).
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_piecewise_dcal_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_pwl_dcal_dEdensity"
+    elif [ "$CONF_B" == "B18" ]; then
+        # Kalman, constant 0.2 cm drift shift (reco/scripts/run_driftcal_compare_reco.sh).
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_kalman_d02_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_kal_d02_dEdensity"
+    elif [ "$CONF_B" == "B19" ]; then
+        # Kalman, MC-calibrated drift shift (reco/scripts/run_driftcal_compare_reco.sh).
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_kalman_dcal_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_kal_dcal_dEdensity"
     fi
 # A12: the A11 inputs restricted to |cos| < 0.6 (see A12 above).
 elif [ "$CONF_A" == "A12" ]; then

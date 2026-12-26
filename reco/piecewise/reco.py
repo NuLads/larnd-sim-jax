@@ -16,19 +16,17 @@ from reco.common.end_id import (identify_stopping_end,
                                 load_truth_stops,
                                 load_truth_file_traj_ids)
 from reco.piecewise.fit import piecewise_two_segment_fit
-
-
-# Empirical drift-axis adjustment, same as reconstruct_seg_01.py.
-EMPIRICAL_X_ADJUST = 0.2
+from reco.common.drift_shift import (EMPIRICAL_X_ADJUST, MODES as DRIFT_MODES,
+                                     apply_drift_adjust, load_drift_calib)
 
 
 def _orient_polyline_stopping_last(polyline, Q, pts_arc_ref=None,
-                                   truth_stop=None, drift_adjust="all"):
+                                   truth_stop=None, drift_adjust="all", drift_calib=None):
     """Orient a (3, 3) polyline so the stopping end is listed last. If
     `truth_stop` is provided, pick the end nearer the truth stop point
     (0% flip rate); otherwise fall back to the Q-based heuristic (~17.7%
-    flip rate on mod0_mpvmpr). Also applies the empirical drift adjustment
-    (±0.2 cm along drift) to both end points.
+    flip rate on mod0_mpvmpr). Also applies the drift correction
+    (reco/common/drift_shift.py).
     """
     poly = np.asarray(polyline, dtype=float).copy()
     assert poly.shape == (3, 3)
@@ -42,33 +40,27 @@ def _orient_polyline_stopping_last(polyline, Q, pts_arc_ref=None,
         sign = identify_stopping_end(arc, Q)
     if sign < 0:
         poly = poly[::-1]
-    _apply_drift_adjust(poly, drift_adjust)
+    _apply_drift_adjust(poly, drift_adjust, drift_calib)
     return poly
 
 
-def _apply_drift_adjust(poly, mode):
-    """Empirical drift-axis shift of EMPIRICAL_X_ADJUST towards the cathode
-    (x = 0), in place. "all" shifts every vertex, i.e. the whole track, as the
-    straight-line reco does by shifting both ends of its single line. "ends"
-    shifts only the first and last vertex (behaviour before 2026-12-24): it
-    leaves the break point at the raw drift position, so the middle of the
-    track sat up to 0.14 cm towards the anode."""
-    s = np.sign(poly[:, 0])
-    s[s == 0] = 1.0
-    if mode == "all":
-        poly[:, 0] -= EMPIRICAL_X_ADJUST * s
-    elif mode == "ends":
-        poly[0, 0] -= EMPIRICAL_X_ADJUST * s[0]
-        poly[-1, 0] -= EMPIRICAL_X_ADJUST * s[-1]
-    elif mode != "none":
-        raise ValueError(f"drift_adjust must be all, ends or none, not {mode!r}")
+def _apply_drift_adjust(poly, mode, calib=None):
+    """Drift correction in place (reco/common/drift_shift.py). "all" shifts
+    every vertex 0.2 cm towards the cathode, i.e. the whole track, as the
+    straight-line reco does. "ends" shifts only the first and last vertex
+    (behaviour before 2026-12-24): it left the break point at the raw drift
+    position, so the middle of the track sat up to 0.14 cm towards the anode.
+    "calib" uses the MC-calibrated latest-hit offset by |cos| and drift."""
+    apply_drift_adjust(poly, mode, calib)
 
 
 def run_piecewise(input_h5, output_h5, limit=None, start_range=0.0,
                  seg_step=0.01, min_hits_per_segment=5, n_breaks=25,
                  n_pix_cut=5, dbscan_eps=3.0, dbscan_min_samples=10,
                  min_range=0.05, verbose_every=100, truth_h5=None,
-                 drift_adjust="all"):
+                 drift_adjust="all", drift_calib=None, events=None):
+    dcal = load_drift_calib(drift_calib) if drift_calib else None
+    keep_events = None if events is None else set(int(e) for e in events)
     all_segs = []
     all_segs_raw = []    # pre-min_range filter — written alongside for diag
     n_proc = 0
@@ -81,6 +73,8 @@ def run_piecewise(input_h5, output_h5, limit=None, start_range=0.0,
         print(f"  [piecewise] loaded {len(truth_ftids)} truth file_traj_ids for joining")
     t0 = time.time()
     for i_batch, event_id, pts, Q, tk in iter_tracks(input_h5, limit=limit):
+        if keep_events is not None and int(event_id) not in keep_events:
+            continue
         sel = select_primary_cluster(pts, Q, tk, eps=dbscan_eps,
                                      min_samples=dbscan_min_samples,
                                      n_pix_cut=n_pix_cut)
@@ -95,7 +89,8 @@ def run_piecewise(input_h5, output_h5, limit=None, start_range=0.0,
             poly = _orient_polyline_stopping_last(fit["polyline"], sel["Q"],
                                                   pts_arc_ref=sel["pts"],
                                                   truth_stop=tstop,
-                                                  drift_adjust=drift_adjust)
+                                                  drift_adjust=drift_adjust,
+                                                  drift_calib=dcal)
             # Project convention: each batch = one physical event = one track.
             # Use the physical event_id from the input (not the batch index),
             # so pwl/kalman outputs can be joined to truth and straight-line
@@ -147,7 +142,7 @@ def run_piecewise(input_h5, output_h5, limit=None, start_range=0.0,
         write_segments(raw_path, np.concatenate(all_segs_raw))
         print(f"  [piecewise] also wrote raw (pre-min_range) → {raw_path}")
     dt = time.time() - t0
-    print(f"  [piecewise] wrote {len(out):,} segments from {n_proc} tracks "
+    print(f"  [piecewise] drift={drift_adjust} ({drift_calib}): wrote {len(out):,} segments from {n_proc} tracks "
           f"(skipped {n_skip}) in {dt:.1f}s → {output_h5}")
 
 
@@ -177,10 +172,19 @@ def main():
                          "polyline using the min-range truth segment "
                          "(eliminates ~17.7%% stopping-end flip rate of "
                          "the Q-based heuristic).")
-    ap.add_argument("--drift_adjust", choices=["all", "ends", "none"], default="all",
-                    help="apply the empirical 0.2 cm drift shift to every vertex "
-                         "(default) or only the two end vertices (pre-2026-12-24 files).")
+    ap.add_argument("--drift_adjust", choices=DRIFT_MODES, default="all",
+                    help="drift correction: 0.2 cm on every vertex (all, default), on the two "
+                         "end vertices only (ends, pre-2026-12-24 files), none, or MC-calibrated (calib).")
+    ap.add_argument("--events_from", default=None,
+                    help="segments .h5 whose event_ids restrict the tracks processed")
+    ap.add_argument("--drift_calib", default=None,
+                    help="CSV from reco/common/calibrate_drift_shift.py (for --drift_adjust calib)")
     args = ap.parse_args()
+    events = None
+    if args.events_from:
+        import h5py
+        with h5py.File(args.events_from, "r") as f:
+            events = np.unique(f["segments"]["event_id"][:])
     run_piecewise(args.input, args.output, limit=args.limit,
                  start_range=args.start_range, seg_step=args.seg_step,
                  min_hits_per_segment=args.min_hits_per_segment,
@@ -189,7 +193,8 @@ def main():
                  dbscan_min_samples=args.dbscan_min_samples,
                  min_range=args.min_range,
                  truth_h5=args.truth_h5,
-                 drift_adjust=args.drift_adjust)
+                 drift_adjust=args.drift_adjust, drift_calib=args.drift_calib,
+                 events=events)
 
 
 if __name__ == "__main__":

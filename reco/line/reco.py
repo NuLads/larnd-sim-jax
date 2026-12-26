@@ -23,8 +23,10 @@ on MC truth by reco/line/calibrate_anode_end.py.
 
 Stopping-end orientation uses the truth stop if `--truth_h5` is given (as the
 piecewise and Kalman recos do), otherwise the charge heuristic of the
-production script. The empirical 0.2 cm drift shift towards the cathode is
-applied to both ends.
+production script. The drift correction (reco/common/drift_shift.py) is the
+empirical 0.2 cm towards the cathode by default (`--drift_adjust all`), or the
+MC-calibrated latest-hit offset by |cos| and drift distance
+(`--drift_adjust calib --drift_calib reco/common/drift_shift_calib.csv`).
 """
 import argparse
 import sys
@@ -39,9 +41,8 @@ from reco.common.end_id import (identify_stopping_end,
                                 identify_stopping_end_truth,
                                 load_truth_stops,
                                 load_truth_file_traj_ids)
-
-EMPIRICAL_X_ADJUST = 0.2          # cm towards the cathode, as reconstruct_seg_01.py
-X_ANODE = 30.27                   # cm, |x| of the anode planes (cathode at x = 0)
+from reco.common.drift_shift import (EMPIRICAL_X_ADJUST, X_ANODE, MODES as DRIFT_MODES,
+                                     apply_drift_adjust, load_drift_calib)
 HIT_MODES = ("latest", "all", "latest_ends_all")
 
 
@@ -85,9 +86,10 @@ def extend_anode_end(poly, calib):
     return poly
 
 
-def orient_and_adjust(end_a, end_b, arc, Q, truth_stop=None, calib=None):
-    """Return the 2-point polyline [start, stop] with the drift shift (and, if
-    `calib` is given, the anode-side end correction) applied."""
+def orient_and_adjust(end_a, end_b, arc, Q, truth_stop=None, calib=None,
+                      drift_adjust="all", drift_calib=None):
+    """Return the 2-point polyline [start, stop] with the drift correction (and,
+    if `calib` is given, the anode-side end correction) applied."""
     ends = np.stack([end_a, end_b], axis=0)
     if truth_stop is not None:
         sign = identify_stopping_end_truth(ends, truth_stop)
@@ -95,9 +97,7 @@ def orient_and_adjust(end_a, end_b, arc, Q, truth_stop=None, calib=None):
         sign = identify_stopping_end(arc, Q)        # +1: end_b (max arc) is the stop
     poly = ends if sign > 0 else ends[::-1]
     poly = poly.copy()
-    s = np.sign(poly[:, 0])
-    s[s == 0] = 1.0
-    poly[:, 0] -= EMPIRICAL_X_ADJUST * s
+    apply_drift_adjust(poly, drift_adjust, drift_calib)
     if calib is not None:
         extend_anode_end(poly, calib)
     return poly
@@ -106,8 +106,9 @@ def orient_and_adjust(end_a, end_b, arc, Q, truth_stop=None, calib=None):
 def run_line(input_h5, output_h5, hits="latest", limit=None, start_range=0.0,
              seg_step=0.01, n_pix_cut=5, dbscan_eps=3.0, dbscan_min_samples=10,
              min_range=0.05, verbose_every=1000, truth_h5=None, events=None,
-             anode_end_calib=None):
+             anode_end_calib=None, drift_adjust="all", drift_calib=None):
     calib = load_anode_end_calib(anode_end_calib) if anode_end_calib else None
+    dcal = load_drift_calib(drift_calib) if drift_calib else None
     truth_stops = load_truth_stops(truth_h5) if truth_h5 else None
     truth_ftids = load_truth_file_traj_ids(truth_h5) if truth_h5 else None
     keep_events = None if events is None else set(int(e) for e in events)
@@ -128,7 +129,8 @@ def run_line(input_h5, output_h5, hits="latest", limit=None, start_range=0.0,
             if truth_stops is not None and tstop is None:
                 n_skip += 1
                 continue
-            poly = orient_and_adjust(end_a, end_b, arc, Qd, truth_stop=tstop, calib=calib)
+            poly = orient_and_adjust(end_a, end_b, arc, Qd, truth_stop=tstop, calib=calib,
+                                     drift_adjust=drift_adjust, drift_calib=dcal)
             ftid = truth_ftids.get(int(event_id)) if truth_ftids is not None else None
             seg = polyline_to_segments(event_id=event_id, traj_id=0,
                                        polyline_stopping_last=poly,
@@ -150,7 +152,7 @@ def run_line(input_h5, output_h5, hits="latest", limit=None, start_range=0.0,
             print(f"  [line] processed {n_proc}, skipped {n_skip} ({rate:.1f} tracks/s)", flush=True)
     out = np.concatenate(all_segs) if all_segs else np.zeros(0, dtype=SEGMENT_DTYPE)
     write_segments(output_h5, out)
-    print(f"  [line] hits={hits} calib={anode_end_calib}: wrote {len(out):,} segments from {n_proc} tracks "
+    print(f"  [line] hits={hits} calib={anode_end_calib} drift={drift_adjust} ({drift_calib}): wrote {len(out):,} segments from {n_proc} tracks "
           f"(skipped {n_skip}) in {time.time() - t0:.1f}s → {output_h5}")
 
 
@@ -173,6 +175,10 @@ def main():
                     help="truth segments .h5: orient by the truth stop and copy file_traj_id")
     ap.add_argument("--anode_end_calib", default=None,
                     help="CSV from calibrate_anode_end.py: extend the anode-side end by shift(|cos|)")
+    ap.add_argument("--drift_adjust", choices=DRIFT_MODES, default="all",
+                    help="drift correction (reco/common/drift_shift.py): all = 0.2 cm constant, calib = MC-calibrated")
+    ap.add_argument("--drift_calib", default=None,
+                    help="CSV from reco/common/calibrate_drift_shift.py (for --drift_adjust calib)")
     args = ap.parse_args()
     events = None
     if args.events_from:
@@ -183,7 +189,8 @@ def main():
              start_range=args.start_range, seg_step=args.seg_step,
              n_pix_cut=args.n_pix_cut, dbscan_eps=args.dbscan_eps,
              dbscan_min_samples=args.dbscan_min_samples, min_range=args.min_range,
-             truth_h5=args.truth_h5, events=events, anode_end_calib=args.anode_end_calib)
+             truth_h5=args.truth_h5, events=events, anode_end_calib=args.anode_end_calib,
+             drift_adjust=args.drift_adjust, drift_calib=args.drift_calib)
 
 
 if __name__ == "__main__":
