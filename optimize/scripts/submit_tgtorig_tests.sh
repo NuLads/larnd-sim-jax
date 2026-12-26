@@ -30,6 +30,11 @@
 #     nclos4p / nclos4pa1   exact closure, 4-par, α on / off                    (_nclos / _nclosa1)
 #     ndens4p / ndens4pa1   flow on truth, 4-par, α on / off                    (_ndens / _ndensa1)
 #     nseg4p  / nseg4pa1    line reco (A11-B8), 4-par, α on / off               (_nseg  / _nsega1)
+#   7,135 tracks, A12 = A11 with |cos(angle to drift)| < 0.6 (line reco loses the
+#   anode-side end of steeper tracks)
+#     c6clos4p / c6clos4pa1 exact closure, 4-par, α on / off                    (_c6clos / _c6closa1)
+#     c6dens4p / c6dens4pa1 flow on truth, 4-par, α on / off                    (_c6dens / _c6densa1)
+#     c6seg4p  / c6seg4pa1  line reco (A12-B8), 4-par, α on / off               (_c6seg  / _c6sega1)
 #   RECO_SET (env, default "B8") picks the reco inputs for the reco* arms:
 #     B8 line; B9 / B10 piecewise / Kalman with the end-only drift shift (bug);
 #     B11 / B12 piecewise / Kalman with the drift shift on every vertex, made by
@@ -124,6 +129,12 @@ for arm in "${ARMS[@]}"; do
         ndens4pa1) fit4 ndens4pa1 A11-B1-C2-D10 RUN_TAG=_ndensa1 USE_DENSITY_OVERRIDE=1 D10_ALPHA_MODE_OVERRIDE=off ;;
         nseg4p)    fit4 nseg4p    A11-B8-C2-D10 RUN_TAG=_nseg ;;
         nseg4pa1)  fit4 nseg4pa1  A11-B8-C2-D10 RUN_TAG=_nsega1 D10_ALPHA_MODE_OVERRIDE=off ;;
+        c6clos4p)   fit4 c6clos4p   A12-B1-C2-D10 RUN_TAG=_c6clos ;;
+        c6clos4pa1) fit4 c6clos4pa1 A12-B1-C2-D10 RUN_TAG=_c6closa1 D10_ALPHA_MODE_OVERRIDE=off ;;
+        c6dens4p)   fit4 c6dens4p   A12-B1-C2-D10 RUN_TAG=_c6dens USE_DENSITY_OVERRIDE=1 ;;
+        c6dens4pa1) fit4 c6dens4pa1 A12-B1-C2-D10 RUN_TAG=_c6densa1 USE_DENSITY_OVERRIDE=1 D10_ALPHA_MODE_OVERRIDE=off ;;
+        c6seg4p)    fit4 c6seg4p    A12-B8-C2-D10 RUN_TAG=_c6seg ;;
+        c6seg4pa1)  fit4 c6seg4pa1  A12-B8-C2-D10 RUN_TAG=_c6sega1 D10_ALPHA_MODE_OVERRIDE=off ;;
         *) echo "unknown arm: $arm" >&2; exit 2 ;;
     esac
 done

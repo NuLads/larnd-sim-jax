@@ -134,6 +134,13 @@ elif [ "$CONF_A" == "A11" ]; then
     INPUT_FILE_TGT=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_range_0.05cm_match_piecewise_common9k_nocathode.h5
     CHOP_FLAG="--no_chop"
     DX_LABEL="stopp_dx0.01_com9k_nocath"
+# A12: A11 restricted to tracks with |cos(angle to drift)| < 0.6 (7,135 of 8,647). The
+# straight-line reco loses the anode-side end of steeper tracks (one hit per pixel kept).
+# Built with optimize/scripts/make_anglecut_inputs.py. Pair with B1 / B8.
+elif [ "$CONF_A" == "A12" ]; then
+    INPUT_FILE_TGT=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_range_0.05cm_match_piecewise_common9k_nocathode_cos0p6.h5
+    CHOP_FLAG="--no_chop"
+    DX_LABEL="stopp_dx0.01_com9k_nocath_cos0p6"
 fi
 
 # B: SIM Input File
@@ -276,6 +283,18 @@ elif [ "$CONF_A" == "A11" ]; then
     elif [ "$CONF_B" == "B8" ]; then
         # Straight-line reco, same 8,647 tracks.
         INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_max_evt_37815_reco_pos_dE_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_line_dEdensity"
+    fi
+# A12: the A11 inputs restricted to |cos| < 0.6 (see A12 above).
+elif [ "$CONF_A" == "A12" ]; then
+    if [ "$CONF_B" == "B1" ]; then
+        # Closure: sim input = the A12 truth segments.
+        INPUT_FILE_SIM=$INPUT_FILE_TGT
+        B_LABEL="closure"
+    elif [ "$CONF_B" == "B8" ]; then
+        # Straight-line reco, same 7,135 tracks.
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_max_evt_37815_reco_pos_dE_seg_step_0.01cm_range_0.05cm_common9k_nocathode_cos0p6.h5
         USE_DENSITY_FLAG="--use_dedx_density"
         B_LABEL="reco_line_dEdensity"
     fi
