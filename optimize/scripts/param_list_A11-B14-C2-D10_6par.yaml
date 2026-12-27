@@ -1,0 +1,9 @@
+eField: 0.01
+lifetime: 0.02
+Ab: 0.01
+kb: 0.01
+tran_diff: 0.01
+long_diff: 0.01
+# Same first four entries and order as param_list_A11-B14-C2-D10.yaml: the target
+# values are drawn in this order from the target seed, so eField, lifetime, Ab and
+# kb get the same targets as the 4-par fits and the diffusion targets come after.

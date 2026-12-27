@@ -145,6 +145,10 @@ for arm in "${ARMS[@]}"; do
         # B15/B17/B19 labels the α-on history file name is 254 bytes (limit 255).
         ndc4p)      for b in B14 B15 B16 B17 B18 B19; do fit4 "ndc4p${b}"   "A11-${b}-C2-D10" RUN_TAG=_ndc; done ;;
         ndc4pa1)    for b in B14 B15 B16 B17 B18 B19; do fit4 "ndc4pa1${b}" "A11-${b}-C2-D10" RUN_TAG=_ndca1 D10_ALPHA_MODE_OVERRIDE=off; done ;;
+        # 6-par (eField, τ, Ab, kb, tran_diff, long_diff), α on: line reco with the 0.2 cm shift and its references.
+        d6line)     fit4 d6line A11-B14-C2-D10 NPAR_TAG=6par PARAMS_OVERRIDE=optimize/scripts/param_list_A11-B14-C2-D10_6par.yaml RUN_TAG=_d6 ;;
+        d6clos)     fit4 d6clos A11-B1-C2-D10  NPAR_TAG=6par PARAMS_OVERRIDE=optimize/scripts/param_list_A11-B14-C2-D10_6par.yaml RUN_TAG=_d6clos ;;
+        d6dens)     fit4 d6dens A11-B1-C2-D10  NPAR_TAG=6par PARAMS_OVERRIDE=optimize/scripts/param_list_A11-B14-C2-D10_6par.yaml RUN_TAG=_d6dens USE_DENSITY_OVERRIDE=1 ;;
         c6clos4p)   fit4 c6clos4p   A12-B1-C2-D10 RUN_TAG=_c6clos ;;
         c6clos4pa1) fit4 c6clos4pa1 A12-B1-C2-D10 RUN_TAG=_c6closa1 D10_ALPHA_MODE_OVERRIDE=off ;;
         c6dens4p)   fit4 c6dens4p   A12-B1-C2-D10 RUN_TAG=_c6dens USE_DENSITY_OVERRIDE=1 ;;
