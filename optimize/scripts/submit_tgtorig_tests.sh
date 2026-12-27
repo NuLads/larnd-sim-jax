@@ -141,6 +141,10 @@ for arm in "${ARMS[@]}"; do
         nseg4pa1)  fit4 nseg4pa1  A11-B8-C2-D10 RUN_TAG=_nsega1 D10_ALPHA_MODE_OVERRIDE=off ;;
         nlac4p)     fit4 nlac4p     A11-B13-C2-D10 RUN_TAG=_nlac ;;
         nlac4pa1)   fit4 nlac4pa1   A11-B13-C2-D10 RUN_TAG=_nlaca1 D10_ALPHA_MODE_OVERRIDE=off ;;
+        # line/pwl/Kalman x (0.2 cm, calibrated drift shift). Keep RUN_TAG short: with the 24-char
+        # B15/B17/B19 labels the α-on history file name is 254 bytes (limit 255).
+        ndc4p)      for b in B14 B15 B16 B17 B18 B19; do fit4 "ndc4p${b}"   "A11-${b}-C2-D10" RUN_TAG=_ndc; done ;;
+        ndc4pa1)    for b in B14 B15 B16 B17 B18 B19; do fit4 "ndc4pa1${b}" "A11-${b}-C2-D10" RUN_TAG=_ndca1 D10_ALPHA_MODE_OVERRIDE=off; done ;;
         c6clos4p)   fit4 c6clos4p   A12-B1-C2-D10 RUN_TAG=_c6clos ;;
         c6clos4pa1) fit4 c6clos4pa1 A12-B1-C2-D10 RUN_TAG=_c6closa1 D10_ALPHA_MODE_OVERRIDE=off ;;
         c6dens4p)   fit4 c6dens4p   A12-B1-C2-D10 RUN_TAG=_c6dens USE_DENSITY_OVERRIDE=1 ;;
