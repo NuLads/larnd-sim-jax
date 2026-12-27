@@ -1894,6 +1894,9 @@ class ChargeDriftDiagnostic(ParamFitter):
       sim:     Σ p·Q, Σ p  (p = per-(pixel, slot, tick) hit probability),
                and Σ p·Q·α with the loss's per-track α = ΣQ_tgt / ΣQ_sim
     and, per track, ΣQ_tgt, ΣQ_sim and the charge-weighted mean tick of each.
+    With LARND_CD_PIXELS=1 it also stores, per pixel and track, ΣQ and the
+    charge-weighted mean tick of the target hits and of the unshifted sim
+    (Σ p·Q), for the within-track comparisons (res['pixels']).
     No gradients; results go to fit_result/<test_name>/chargedrift_<label>.pkl.
     """
 
@@ -1912,6 +1915,17 @@ class ChargeDriftDiagnostic(ParamFitter):
             tau = 1.0 / (1.0 / tau0 + s)
             out.append((s, self._apply_linked_diffusion(base.replace(lifetime=tau))))
         return tau0, out
+
+    @staticmethod
+    def _pix_append(pix, who, batch, event, px, py, Q, tick):
+        """Per-pixel rows: batch, event index in the batch, pixel x/y [cm], ΣQ [ke], charge-weighted mean tick."""
+        n = np.asarray(Q).size
+        pix[f'{who}_batch'].append(np.full(n, batch, dtype=np.int32))
+        pix[f'{who}_event'].append(np.asarray(event, dtype=np.int32))
+        pix[f'{who}_px'].append(np.asarray(px, dtype=np.float32))
+        pix[f'{who}_py'].append(np.asarray(py, dtype=np.float32))
+        pix[f'{who}_Q'].append(np.asarray(Q, dtype=np.float32))
+        pix[f'{who}_tick'].append(np.asarray(tick, dtype=np.float32))
 
     @staticmethod
     def _acc(store, key, arr):
@@ -1943,6 +1957,8 @@ class ChargeDriftDiagnostic(ParamFitter):
         for s, _ in variants:
             hist[s] = {}
         tracks = {'batch': [], 'event': [], 'sumQ_tgt': [], 'tick_tgt': [], 'nhit_tgt': []}
+        store_pix = os.environ.get('LARND_CD_PIXELS', '0') == '1'
+        pix = {f'{w}_{c}': [] for w in ('tgt', 'sim') for c in ('batch', 'event', 'px', 'py', 'Q', 'tick')}
         for s, _ in variants:
             tracks[f'sumQ_sim_{s}'] = []
             tracks[f'tick_sim_{s}'] = []
@@ -1961,7 +1977,7 @@ class ChargeDriftDiagnostic(ParamFitter):
                 this_target = jax.device_put(selected_tracks_bt_tgt)
             else:
                 this_target = target
-            ref_adcs, _, _, ref_pixel_z, ref_ticks, _, ref_event, _ = self.get_simulated_target(this_target, i, evts_sim, regen=False)
+            ref_adcs, ref_px, ref_py, ref_pixel_z, ref_ticks, _, ref_event, _ = self.get_simulated_target(this_target, i, evts_sim, regen=False)
 
             Q_t = np.asarray(adc2charge(ref_adcs, self.target_params), dtype=np.float64)
             tk_t = np.asarray(ref_ticks).astype(np.int64)
@@ -1969,6 +1985,13 @@ class ChargeDriftDiagnostic(ParamFitter):
             z_t = np.asarray(ref_pixel_z, dtype=np.float64)
             ok = (ev_t >= 0) & (tk_t >= 0)
             Q_t, tk_t, ev_t, z_t = Q_t[ok], tk_t[ok], ev_t[ok], z_t[ok]
+            if store_pix:
+                px_t = np.asarray(ref_px, dtype=np.float64)[ok]; py_t = np.asarray(ref_py, dtype=np.float64)[ok]
+                key, inv = np.unique(np.stack([ev_t, np.round(px_t * 1e3).astype(np.int64), np.round(py_t * 1e3).astype(np.int64)], 1),
+                                     axis=0, return_inverse=True)
+                inv = inv.ravel(); qp = np.bincount(inv, weights=Q_t)
+                self._pix_append(pix, 'tgt', i, key[:, 0], key[:, 1] / 1e3, key[:, 2] / 1e3, qp,
+                                 np.bincount(inv, weights=Q_t * tk_t) / np.maximum(qp, 1e-12))
             self._acc(hist['tgt'], 'sumQ', np.bincount(tk_t, weights=Q_t))
             self._acc(hist['tgt'], 'n', np.bincount(tk_t).astype(np.float64))
             self._acc(hist['tgt'], 'sumZ', np.bincount(tk_t, weights=z_t))
@@ -2008,6 +2031,13 @@ class ChargeDriftDiagnostic(ParamFitter):
                 coarse[f'sumP_{s}'].append(np.bincount(cb_idx, weights=h_p))
                 coarse[f'sumPQa_{s}'].append(np.bincount(cb_idx, weights=h_pqa))
                 sim_tr[s] = (np.asarray(sumQ_sim_tr, dtype=np.float64), np.asarray(sumQt_sim_tr, dtype=np.float64))
+                if store_pix and s == variants[0][0]:
+                    q_px = np.asarray(jnp.sum(pQ_pix, axis=1), dtype=np.float64)
+                    qt_px = np.asarray(jnp.sum(pQ_pix * tick_ax[None, :], axis=1), dtype=np.float64)
+                    keep = np.asarray(valid) & (q_px > 1e-3)
+                    self._pix_append(pix, 'sim', i, np.asarray(ev_p)[keep], np.asarray(pred['pixel_x'], dtype=np.float64)[keep],
+                                     np.asarray(pred['pixel_y'], dtype=np.float64)[keep], q_px[keep],
+                                     qt_px[keep] / np.maximum(q_px[keep], 1e-12))
 
             live = (nhit_tgt_tr > 0) | (sim_tr[variants[0][0]][0] > 0)
             idx = np.nonzero(live)[0]
@@ -2027,6 +2057,7 @@ class ChargeDriftDiagnostic(ParamFitter):
                 res = {'hist': hist, 'tracks': {k: np.concatenate(v) for k, v in tracks.items()},
                        'coarse': {k: np.stack([np.pad(a, (0, nb - a.size)) for a in v]) for k, v in coarse.items()},
                        'coarse_ticks': CB,
+                       **({'pixels': {k: np.concatenate(v) if v else np.zeros(0) for k, v in pix.items()}} if store_pix else {}),
                        'meta': {'lifetime_truth': tau0, 'inv_lifetime_shifts': self.inv_lifetime_shifts,
                                 't_sampling_us': float(self.current_params.t_sampling), 'n_batches_done': i + 1,
                                 'eval_params': {k: float(getattr(variants[0][1], k)) for k in
