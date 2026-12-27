@@ -149,6 +149,10 @@ for arm in "${ARMS[@]}"; do
         d6line)     fit4 d6line A11-B14-C2-D10 NPAR_TAG=6par PARAMS_OVERRIDE=optimize/scripts/param_list_A11-B14-C2-D10_6par.yaml RUN_TAG=_d6 ;;
         d6clos)     fit4 d6clos A11-B1-C2-D10  NPAR_TAG=6par PARAMS_OVERRIDE=optimize/scripts/param_list_A11-B14-C2-D10_6par.yaml RUN_TAG=_d6clos ;;
         d6dens)     fit4 d6dens A11-B1-C2-D10  NPAR_TAG=6par PARAMS_OVERRIDE=optimize/scripts/param_list_A11-B14-C2-D10_6par.yaml RUN_TAG=_d6dens USE_DENSITY_OVERRIDE=1 ;;
+        # chargedrift with per-pixel output (LARND_CD_PIXELS=1), seed 1, at truth: within-track reco vs flow charge.
+        ncpix)      fit1 ncpclos A11-B1-C2-D10 1 "" "${CD_ENV[@]}" RUN_TAG=_ncpclos LARND_CD_PIXELS=1
+                    fit1 ncpdens A11-B1-C2-D10 1 "" "${CD_ENV[@]}" RUN_TAG=_ncpdens USE_DENSITY_OVERRIDE=1 LARND_CD_PIXELS=1
+                    for b in B14 B15 B16 B17 B18 B19; do fit1 "ncp${b}" "A11-${b}-C2-D10" 1 "" "${CD_ENV[@]}" RUN_TAG=_ncp LARND_CD_PIXELS=1; done ;;
         c6clos4p)   fit4 c6clos4p   A12-B1-C2-D10 RUN_TAG=_c6clos ;;
         c6clos4pa1) fit4 c6clos4pa1 A12-B1-C2-D10 RUN_TAG=_c6closa1 D10_ALPHA_MODE_OVERRIDE=off ;;
         c6dens4p)   fit4 c6dens4p   A12-B1-C2-D10 RUN_TAG=_c6dens USE_DENSITY_OVERRIDE=1 ;;
