@@ -325,6 +325,13 @@ elif [ "$CONF_A" == "A11" ]; then
         INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_kalman_dcal_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
         USE_DENSITY_FLAG="--use_dedx_density"
         B_LABEL="reco_kal_dcal_dEdensity"
+    elif [ "$CONF_B" == "B20" ]; then
+        # Stop-anchored straight line: per track B15 if the stopping end faces the anode,
+        # else B14, so the stopping end is right and the missing length sits upstream
+        # (reco/scripts/make_stop_anchored_line.py).
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_line_dstop_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_line_dst_dEdensity"
     fi
 # A12: the A11 inputs restricted to |cos| < 0.6 (see A12 above).
 elif [ "$CONF_A" == "A12" ]; then

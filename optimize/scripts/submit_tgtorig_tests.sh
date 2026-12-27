@@ -145,6 +145,9 @@ for arm in "${ARMS[@]}"; do
         # B15/B17/B19 labels the α-on history file name is 254 bytes (limit 255).
         ndc4p)      for b in B14 B15 B16 B17 B18 B19; do fit4 "ndc4p${b}"   "A11-${b}-C2-D10" RUN_TAG=_ndc; done ;;
         ndc4pa1)    for b in B14 B15 B16 B17 B18 B19; do fit4 "ndc4pa1${b}" "A11-${b}-C2-D10" RUN_TAG=_ndca1 D10_ALPHA_MODE_OVERRIDE=off; done ;;
+        # Stop-anchored line reco B20, α on, 5 seeds; chargedrift at truth with per-pixel output (seed 1).
+        stop4p)     fit4 stop4p A11-B20-C2-D10 RUN_TAG=_ndc ;;
+        ncpB20)     fit1 ncpB20 A11-B20-C2-D10 1 "" "${CD_ENV[@]}" RUN_TAG=_ncp LARND_CD_PIXELS=1 ;;
         # 6-par (eField, τ, Ab, kb, tran_diff, long_diff), α on: line reco with the 0.2 cm shift and its references.
         d6line)     fit4 d6line A11-B14-C2-D10 NPAR_TAG=6par PARAMS_OVERRIDE=optimize/scripts/param_list_A11-B14-C2-D10_6par.yaml RUN_TAG=_d6 ;;
         d6clos)     fit4 d6clos A11-B1-C2-D10  NPAR_TAG=6par PARAMS_OVERRIDE=optimize/scripts/param_list_A11-B14-C2-D10_6par.yaml RUN_TAG=_d6clos ;;
