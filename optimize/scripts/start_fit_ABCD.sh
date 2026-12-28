@@ -342,6 +342,12 @@ elif [ "$CONF_A" == "A11" ]; then
         INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_line_dcal_trueR_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
         USE_DENSITY_FLAG="--use_dedx_density"
         B_LABEL="reco_line_tcal_dEdensity"
+    elif [ "$CONF_B" == "B23" ]; then
+        # v2 line reco: line and anode-side end from the calibrated latest hits, cathode-side
+        # end from the raw end hit with the 0.2 cm shift (reco/scripts/run_line_v2_reco.sh).
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_line_v2_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_line_v2_dEdensity"
     fi
 # A12: the A11 inputs restricted to |cos| < 0.6 (see A12 above).
 elif [ "$CONF_A" == "A12" ]; then

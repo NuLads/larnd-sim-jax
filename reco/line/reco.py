@@ -27,6 +27,22 @@ production script. The drift correction (reco/common/drift_shift.py) is the
 empirical 0.2 cm towards the cathode by default (`--drift_adjust all`), or the
 MC-calibrated latest-hit offset by |cos| and drift distance
 (`--drift_adjust calib --drift_calib reco/common/drift_shift_calib.csv`).
+
+`--line_mode v2` (needs `--drift_calib`, uses the latest hits) builds the line
+in a different way, because each pixel's latest hit pairs the pixel centre with
+the time of the charge at the pixel's cathode-side edge, so the line through
+the raw hits is displaced in the pixel plane and its cathode-side end falls
+short there (Obsidian note sixpar_and_pixel_charge, section 5):
+  1. every hit is moved in drift by the calibrated offset for the line's |cos|
+     (iterated 3 times: hits -> line -> |cos| -> hits), which puts a full
+     pixel's hit on the track;
+  2. the line (SVD) is fitted through the calibrated hits;
+  3. the anode-side end (larger |x|) is the extreme calibrated hit projected
+     on the line;
+  4. the cathode-side end is the extreme raw hit with only the constant 0.2 cm
+     timing shift, projected on the line (the end pixel's raw hit is already
+     at the true end);
+  5. no drift correction afterwards (`--drift_adjust` is ignored).
 """
 import argparse
 import sys
@@ -42,8 +58,10 @@ from reco.common.end_id import (identify_stopping_end,
                                 load_truth_stops,
                                 load_truth_file_traj_ids)
 from reco.common.drift_shift import (EMPIRICAL_X_ADJUST, X_ANODE, MODES as DRIFT_MODES,
-                                     apply_drift_adjust, load_drift_calib)
+                                     apply_drift_adjust, calib_offset, load_drift_calib)
 HIT_MODES = ("latest", "all", "latest_ends_all")
+LINE_MODES = ("standard", "v2")
+V2_CALIB_ITER = 3
 
 
 def fit_line(sel, hits="latest"):
@@ -62,6 +80,42 @@ def fit_line(sel, hits="latest"):
     end_b = centroid + d * t.max()
     arc = (sel["pts"] - centroid) @ d
     return end_a, end_b, arc, sel["Q"]
+
+
+def _svd_line(p):
+    c = p.mean(axis=0)
+    _, _, vt = np.linalg.svd(p - c, full_matrices=False)
+    return c, vt[0] / np.linalg.norm(vt[0])
+
+
+def fit_line_v2(sel, dcal):
+    """v2 line (module doc): line and anode-side end from the calibrated latest
+    hits, cathode-side end from the raw latest hits with the 0.2 cm shift.
+    Returns (end_a, end_b, arc, Q_arc) like fit_line; the ends are final (no
+    drift correction afterwards)."""
+    raw = sel["pts"]
+    s = np.sign(raw[:, 0])
+    s[s == 0] = 1.0
+    D = X_ANODE - np.abs(raw[:, 0])
+    cor = raw.copy()
+    for _ in range(V2_CALIB_ITER):
+        c0, d = _svd_line(cor)
+        t = (cor - c0) @ d
+        e = d * (t.max() - t.min())
+        cc = abs(e[0]) / np.linalg.norm(e)
+        cor[:, 0] = raw[:, 0] + calib_offset(cc, D, dcal) * s
+    c0, d = _svd_line(cor)
+    t = (cor - c0) @ d
+    flat = raw.copy()
+    flat[:, 0] -= EMPIRICAL_X_ADJUST * s
+    tf = (flat - c0) @ d
+    lo, hi = c0 + d * t.min(), c0 + d * t.max()
+    if abs(hi[0]) < abs(lo[0]):          # smaller |x| = further from the anode = cathode side
+        hi = c0 + d * tf.max()
+    else:
+        lo = c0 + d * tf.min()
+    arc = (raw - c0) @ d
+    return lo, hi, arc, sel["Q"]
 
 
 def load_anode_end_calib(path):
@@ -106,7 +160,13 @@ def orient_and_adjust(end_a, end_b, arc, Q, truth_stop=None, calib=None,
 def run_line(input_h5, output_h5, hits="latest", limit=None, start_range=0.0,
              seg_step=0.01, n_pix_cut=5, dbscan_eps=3.0, dbscan_min_samples=10,
              min_range=0.05, verbose_every=1000, truth_h5=None, events=None,
-             anode_end_calib=None, drift_adjust="all", drift_calib=None):
+             anode_end_calib=None, drift_adjust="all", drift_calib=None, line_mode="standard"):
+    if line_mode not in LINE_MODES:
+        raise ValueError(f"line_mode must be one of {LINE_MODES}, not {line_mode!r}")
+    if line_mode == "v2":
+        if not drift_calib or hits != "latest" or anode_end_calib:
+            raise ValueError("line_mode v2 needs --drift_calib, --hits latest and no --anode_end_calib")
+        drift_adjust = "none"
     calib = load_anode_end_calib(anode_end_calib) if anode_end_calib else None
     dcal = load_drift_calib(drift_calib) if drift_calib else None
     truth_stops = load_truth_stops(truth_h5) if truth_h5 else None
@@ -124,7 +184,10 @@ def run_line(input_h5, output_h5, hits="latest", limit=None, start_range=0.0,
             n_skip += 1
             continue
         try:
-            end_a, end_b, arc, Qd = fit_line(sel, hits=hits)
+            if line_mode == "v2":
+                end_a, end_b, arc, Qd = fit_line_v2(sel, dcal)
+            else:
+                end_a, end_b, arc, Qd = fit_line(sel, hits=hits)
             tstop = truth_stops.get(int(event_id)) if truth_stops is not None else None
             if truth_stops is not None and tstop is None:
                 n_skip += 1
@@ -152,7 +215,7 @@ def run_line(input_h5, output_h5, hits="latest", limit=None, start_range=0.0,
             print(f"  [line] processed {n_proc}, skipped {n_skip} ({rate:.1f} tracks/s)", flush=True)
     out = np.concatenate(all_segs) if all_segs else np.zeros(0, dtype=SEGMENT_DTYPE)
     write_segments(output_h5, out)
-    print(f"  [line] hits={hits} calib={anode_end_calib} drift={drift_adjust} ({drift_calib}): wrote {len(out):,} segments from {n_proc} tracks "
+    print(f"  [line] mode={line_mode} hits={hits} calib={anode_end_calib} drift={drift_adjust} ({drift_calib}): wrote {len(out):,} segments from {n_proc} tracks "
           f"(skipped {n_skip}) in {time.time() - t0:.1f}s → {output_h5}")
 
 
@@ -179,6 +242,8 @@ def main():
                     help="drift correction (reco/common/drift_shift.py): all = 0.2 cm constant, calib = MC-calibrated")
     ap.add_argument("--drift_calib", default=None,
                     help="CSV from reco/common/calibrate_drift_shift.py (for --drift_adjust calib)")
+    ap.add_argument("--line_mode", choices=LINE_MODES, default="standard",
+                    help="v2: line from the calibrated hits, cathode-side end from the raw end hit (module doc)")
     args = ap.parse_args()
     events = None
     if args.events_from:
@@ -190,7 +255,8 @@ def main():
              n_pix_cut=args.n_pix_cut, dbscan_eps=args.dbscan_eps,
              dbscan_min_samples=args.dbscan_min_samples, min_range=args.min_range,
              truth_h5=args.truth_h5, events=events, anode_end_calib=args.anode_end_calib,
-             drift_adjust=args.drift_adjust, drift_calib=args.drift_calib)
+             drift_adjust=args.drift_adjust, drift_calib=args.drift_calib,
+             line_mode=args.line_mode)
 
 
 if __name__ == "__main__":
