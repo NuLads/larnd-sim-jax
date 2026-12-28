@@ -348,6 +348,17 @@ elif [ "$CONF_A" == "A11" ]; then
         INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_line_v2_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
         USE_DENSITY_FLAG="--use_dedx_density"
         B_LABEL="reco_line_v2_dEdensity"
+    # Straight lines from MC truth, no hits (reco/scripts/run_truth_line_reco.sh): what the
+    # straight-line approximation alone does. B24: chord from the true start to the true stop.
+    # B25: line fitted through the true segment centres, true ends projected on it.
+    elif [ "$CONF_B" == "B24" ]; then
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-truth_line_chord_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="tline_chord_dEdensity"
+    elif [ "$CONF_B" == "B25" ]; then
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-truth_line_fit_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="tline_fit_dEdensity"
     fi
 # A12: the A11 inputs restricted to |cos| < 0.6 (see A12 above).
 elif [ "$CONF_A" == "A12" ]; then

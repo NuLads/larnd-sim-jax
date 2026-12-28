@@ -152,6 +152,9 @@ for arm in "${ARMS[@]}"; do
         # v2 line reco B23 (calibrated line, cathode-side end from the raw end hit), α on, 5 seeds;
         # needs reco/scripts/run_line_v2_reco.sh first.
         v2line4p)   fit4 v2line4p A11-B23-C2-D10 RUN_TAG=_ndc ;;
+        # Truth straight lines B24 (chord) and B25 (line fitted through the true segments), α on,
+        # 5 seeds each; needs reco/scripts/run_truth_line_reco.sh first.
+        tline4p)    for b in B24 B25; do fit4 "tline4p${b}" "A11-${b}-C2-D10" RUN_TAG=_ndc; done ;;
         ncpB20)     fit1 ncpB20 A11-B20-C2-D10 1 "" "${CD_ENV[@]}" RUN_TAG=_ncp LARND_CD_PIXELS=1 ;;
         # 6-par (eField, τ, Ab, kb, tran_diff, long_diff), α on: line reco with the 0.2 cm shift and its references.
         d6line)     fit4 d6line A11-B14-C2-D10 NPAR_TAG=6par PARAMS_OVERRIDE=optimize/scripts/param_list_A11-B14-C2-D10_6par.yaml RUN_TAG=_d6 ;;
