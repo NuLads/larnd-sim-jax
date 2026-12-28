@@ -631,6 +631,8 @@ class DQDtRadialLossStrategy(LossStrategy):
                  marginal_llhd_eps=1e-10,
                  marginal_llhd_include_Q=True,
                  marginal_llhd_min_log_prob=-18.42,
+                 marginal_llhd_q_min_ke=0.0,
+                 marginal_llhd_q_min_soft_ke=1.0,
                  slope_penalty_weight=0.0,
                  slope_penalty_sigma=1.0,
                  slope_penalty_min_hits_per_track=3,
@@ -727,6 +729,15 @@ class DQDtRadialLossStrategy(LossStrategy):
         self.marginal_llhd_eps = float(marginal_llhd_eps)
         self.marginal_llhd_include_Q = bool(marginal_llhd_include_Q)
         self.marginal_llhd_min_log_prob = float(marginal_llhd_min_log_prob)
+        # Charge cut (marginal_llhd only). With q_min > 0 only hits well above the
+        # discriminator threshold enter the likelihood: target hits with Q < q_min
+        # get weight 0, and the sim's hit density is multiplied by
+        # sigmoid((Q - q_min) / q_min_soft), in the normalisation too. Hits near
+        # threshold are the ones whose existence and charge depend most on how the
+        # charge is shared between neighbouring pixels. The per-track α still uses
+        # every hit. 0 (default) = no cut.
+        self.marginal_llhd_q_min_ke = float(marginal_llhd_q_min_ke)
+        self.marginal_llhd_q_min_soft_ke = float(marginal_llhd_q_min_soft_ke)
         # ------------------------------------------------------------------
         # Shape penalty (breaks the (Ab, τ) ΣQ-valley).
         # Adds a squared-residual term on the per-track slope of log(Q) vs
@@ -1527,6 +1538,14 @@ class DQDtRadialLossStrategy(LossStrategy):
             w_track = jnp.zeros_like(alpha_track)
             frac_alpha_clipped = jnp.zeros((), dtype=Q_tgt_h.dtype)
 
+        # Optional charge cut (see __init__): after α, so the cut acts on the
+        # charge the target hit is compared with.
+        q_min = self.marginal_llhd_q_min_ke
+        w_tgt_llhd = w_tgt
+        if q_min > 0:
+            log_p_all = log_p_all + jax.nn.log_sigmoid((Q_grid - q_min) / self.marginal_llhd_q_min_soft_ke)
+            w_tgt_llhd = w_tgt * (Q_tgt_h >= q_min).astype(w_tgt.dtype)
+
         # -----------------------------------------------------------
         # Hits-per-pixel diagnostic (informational; not part of loss).
         # For the full-LLHD D2 path, each target hit occupies a slot
@@ -1591,12 +1610,12 @@ class DQDtRadialLossStrategy(LossStrategy):
         log_eps = jnp.log(self.marginal_llhd_eps)
         log_p_per_hit_floored = jnp.maximum(log_p_per_hit, log_eps)
         frac_underflow = jnp.mean(
-            (log_p_per_hit < log_eps).astype(Q_tgt_h.dtype) * w_tgt
-        ) / (jnp.mean(w_tgt) + 1e-30)
+            (log_p_per_hit < log_eps).astype(Q_tgt_h.dtype) * w_tgt_llhd
+        ) / (jnp.mean(w_tgt_llhd) + 1e-30)
 
         # Weighted per-hit average of -log p.
-        W_tgt = jnp.sum(w_tgt) + 1e-30
-        loss = -jnp.sum(w_tgt * log_p_per_hit_floored) / W_tgt
+        W_tgt = jnp.sum(w_tgt_llhd) + 1e-30
+        loss = -jnp.sum(w_tgt_llhd * log_p_per_hit_floored) / W_tgt
         mllhd_only = loss  # pure marginal-LLHD, before α prior
 
         # Optional soft Gaussian prior on log α (same form as the MMD path).
@@ -1646,7 +1665,7 @@ class DQDtRadialLossStrategy(LossStrategy):
             'moment_match_term': jnp.zeros_like(loss),
             'alpha_prior_term': prior_term,
             **slope_aux,
-            'mean_log_p': jnp.sum(w_tgt * log_p_per_hit) / W_tgt,
+            'mean_log_p': jnp.sum(w_tgt_llhd * log_p_per_hit) / W_tgt,
             'frac_underflow': frac_underflow,
             'log_N_total': log_N_total,
             'n_pred_hits': jnp.exp(log_N_total),

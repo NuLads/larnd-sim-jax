@@ -155,6 +155,16 @@ for arm in "${ARMS[@]}"; do
         # Truth straight lines B24 (chord) and B25 (line fitted through the true segments), α on,
         # 5 seeds each; needs reco/scripts/run_truth_line_reco.sh first.
         tline4p)    for b in B24 B25; do fit4 "tline4p${b}" "A11-${b}-C2-D10" RUN_TAG=_ndc; done ;;
+        # B14 with Highland multiple scattering put back: B26 (extra width), B27 (scattered
+        # realisation); B28 spline line reco. α on, 5 seeds each; needs reco/scripts/run_wide_line_reco.sh.
+        ms4p)       for b in B26 B27 B28; do fit4 "ms4p${b}" "A11-${b}-C2-D10" RUN_TAG=_ndc; done ;;
+        # Loss with only hits of Q >= 10 ke (D10_QMIN_OVERRIDE): the α-off truth benchmarks, flow on
+        # truth with α on (for the reco part) and B14, 5 seeds each. The cut is in the file names
+        # as sQ5q10 (B14 keeps RUN_TAG _ndc: its name is 254 bytes).
+        qcut4p)     fit4 qclos4pa1 A11-B1-C2-D10  RUN_TAG=_qclosa1 D10_QMIN_OVERRIDE=10 D10_ALPHA_MODE_OVERRIDE=off
+                    fit4 qdens4pa1 A11-B1-C2-D10  RUN_TAG=_qdensa1 D10_QMIN_OVERRIDE=10 D10_ALPHA_MODE_OVERRIDE=off USE_DENSITY_OVERRIDE=1
+                    fit4 qdens4p   A11-B1-C2-D10  RUN_TAG=_qdens   D10_QMIN_OVERRIDE=10 USE_DENSITY_OVERRIDE=1
+                    fit4 qB14_4p   A11-B14-C2-D10 RUN_TAG=_ndc     D10_QMIN_OVERRIDE=10 ;;
         ncpB20)     fit1 ncpB20 A11-B20-C2-D10 1 "" "${CD_ENV[@]}" RUN_TAG=_ncp LARND_CD_PIXELS=1 ;;
         # 6-par (eField, τ, Ab, kb, tran_diff, long_diff), α on: line reco with the 0.2 cm shift and its references.
         d6line)     fit4 d6line A11-B14-C2-D10 NPAR_TAG=6par PARAMS_OVERRIDE=optimize/scripts/param_list_A11-B14-C2-D10_6par.yaml RUN_TAG=_d6 ;;

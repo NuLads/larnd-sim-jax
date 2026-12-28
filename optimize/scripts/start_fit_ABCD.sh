@@ -359,6 +359,23 @@ elif [ "$CONF_A" == "A11" ]; then
         INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-truth_line_fit_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
         USE_DENSITY_FLAG="--use_dedx_density"
         B_LABEL="tline_fit_dEdensity"
+    # B14 with the expected multiple scattering put back (reco/scripts/run_wide_line_reco.sh,
+    # Highland, no per-track truth). B26: per-segment extra width ms_width, added in quadrature
+    # to the diffusion widths by the simulator. B27: one random scattered realisation per track.
+    elif [ "$CONF_B" == "B26" ]; then
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_line_d02_mswidth_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_line_msw_dEdensity"
+    elif [ "$CONF_B" == "B27" ]; then
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_line_d02_msscatter_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_line_mss_dEdensity"
+    # B28: the B14 line bent smoothly through its hits with a Highland curvature prior
+    # (reco/line/reco.py --line_mode spline), same ends and 0.2 cm shift.
+    elif [ "$CONF_B" == "B28" ]; then
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_line_spline_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_line_spl_dEdensity"
     fi
 # A12: the A11 inputs restricted to |cos| < 0.6 (see A12 above).
 elif [ "$CONF_A" == "A12" ]; then
@@ -576,10 +593,16 @@ elif [ "$CONF_D" == "D10" ]; then
         _SP_TAG="_sp0${_SP_K_TAG}"
     fi
 
+    # Optional charge cut in the marginal likelihood (strategies.py, marginal_llhd_q_min_ke):
+    # only hits with Q >= D10_QMIN_OVERRIDE ke enter the likelihood. Unset = no cut. The cut
+    # goes into the sQ tag (sQ5p0 -> sQ5q10) to keep history file names under 255 bytes.
+    D10_QMIN="${D10_QMIN_OVERRIDE:-0}"
+    if awk -v q="$D10_QMIN" 'BEGIN{exit !(q+0>0)}'; then _SQ_TAG="${D10_SIGMA_Q%.0}q${D10_QMIN/./p}"; fi
+
     PROB_FLAG="--probabilistic_sim"
     D_LABEL="prob_${_METRIC_TAG}_${_Q_TAG}_sQ${_SQ_TAG}_${_AT_TAG}${_SP_TAG}"
     LOSS=dqdt_radial
-    LOSS_KW="{\"distance_metric\": \"${D10_METRIC}\", \"marginal_llhd_include_Q\": ${D10_INCLUDE_Q}, \"marginal_llhd_sigma_Q_ke\": ${D10_SIGMA_Q}, \"marginal_llhd_eps\": 1e-10, \"per_track_scale_mode\": \"${D10_ALPHA_MODE}\", \"per_track_scale_prior_log_sigma\": ${_PRIOR_JSON}, \"slope_penalty_weight\": ${SLOPE_PENALTY_WEIGHT}, \"slope_penalty_sigma\": ${SLOPE_PENALTY_SIGMA}, \"slope_penalty_diag\": ${SLOPE_PENALTY_DIAG}, \"slope_penalty_kind\": \"${SLOPE_PENALTY_KIND}\", \"slope_penalty_tick_min\": ${SLOPE_PENALTY_TICK_MIN}}"
+    LOSS_KW="{\"distance_metric\": \"${D10_METRIC}\", \"marginal_llhd_include_Q\": ${D10_INCLUDE_Q}, \"marginal_llhd_sigma_Q_ke\": ${D10_SIGMA_Q}, \"marginal_llhd_q_min_ke\": ${D10_QMIN}, \"marginal_llhd_eps\": 1e-10, \"per_track_scale_mode\": \"${D10_ALPHA_MODE}\", \"per_track_scale_prior_log_sigma\": ${_PRIOR_JSON}, \"slope_penalty_weight\": ${SLOPE_PENALTY_WEIGHT}, \"slope_penalty_sigma\": ${SLOPE_PENALTY_SIGMA}, \"slope_penalty_diag\": ${SLOPE_PENALTY_DIAG}, \"slope_penalty_kind\": \"${SLOPE_PENALTY_KIND}\", \"slope_penalty_tick_min\": ${SLOPE_PENALTY_TICK_MIN}}"
 elif [ "$CONF_D" == "D11" ]; then
     # D5 (stochastic sim + 2-D MMD on (Q_hit, tick_hit)) + D7-style per-track
     # ΣQ nuisance. No probabilistic collapse — the cheapest MMD path plus α.

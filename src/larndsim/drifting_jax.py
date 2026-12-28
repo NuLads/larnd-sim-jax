@@ -44,10 +44,18 @@ def drift(params, tracks, fields):
 
     tracks = tracks.at[:, fields.index("n_electrons")].set(
         tracks[:, fields.index("n_electrons")] * lifetime_red * mask)
-    tracks = tracks.at[:, fields.index("long_diff")].set(
-        jnp.sqrt(drift_time * 2 * params.long_diff))
-    tracks = tracks.at[:, fields.index("tran_diff")].set(
-        jnp.sqrt(drift_time * 2 * params.tran_diff))
+    long_var = drift_time * 2 * params.long_diff
+    tran_var = drift_time * 2 * params.tran_diff
+    if "ms_width" in fields:
+        # Optional per-segment extra width [cm] (an input field, e.g. the expected
+        # multiple-scattering spread of a reco line, reco/scripts/make_wide_line.py),
+        # added in quadrature to both diffusion widths. Inputs without the field
+        # are unchanged.
+        w2 = tracks[:, fields.index("ms_width")] ** 2
+        long_var = long_var + w2
+        tran_var = tran_var + w2
+    tracks = tracks.at[:, fields.index("long_diff")].set(jnp.sqrt(long_var))
+    tracks = tracks.at[:, fields.index("tran_diff")].set(jnp.sqrt(tran_var))
     tracks = tracks.at[:, fields.index("t")].set(
         tracks[:, fields.index("t")] + drift_time * mask + tracks[:, fields.index("t0")])
     tracks = tracks.at[:, fields.index("t_start")].set(

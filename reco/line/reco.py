@@ -43,6 +43,17 @@ short there (Obsidian note sixpar_and_pixel_charge, section 5):
      timing shift, projected on the line (the end pixel's raw hit is already
      at the true end);
   5. no drift correction afterwards (`--drift_adjust` is ignored).
+
+`--line_mode spline` (fit config B28) keeps the standard line and its ends and
+lets it bend smoothly: the sideways offsets of the latest hits from the line,
+in two perpendicular planes, are fitted by a penalised least-squares curve on
+nodes every SPLINE_NODE_STEP cm. The curvature penalty is the multiple-
+scattering prior of a stopping proton, Var(second difference) = k(R) h^3 with
+k(R) the Highland angle variance per cm at residual range R (reco/kalman/
+filter.py), so the curve is stiff at high momentum and free near the stop; the
+hit noise is SPLINE_HIT_SIGMA per plane (pixel pitch / sqrt(12)). The stopping
+end is needed for R, so this mode needs `--truth_h5` (orientation only, as for
+the other modes). The drift correction is then applied to every node.
 """
 import argparse
 import sys
@@ -60,8 +71,11 @@ from reco.common.end_id import (identify_stopping_end,
 from reco.common.drift_shift import (EMPIRICAL_X_ADJUST, X_ANODE, MODES as DRIFT_MODES,
                                      apply_drift_adjust, calib_offset, load_drift_calib)
 HIT_MODES = ("latest", "all", "latest_ends_all")
-LINE_MODES = ("standard", "v2")
+LINE_MODES = ("standard", "v2", "spline")
 V2_CALIB_ITER = 3
+SPLINE_NODE_STEP = 0.25      # cm
+SPLINE_HIT_SIGMA = 0.13      # cm per plane, ~ pixel pitch / sqrt(12)
+SPLINE_R_MIN = 0.3           # cm, the Highland rate is capped at this residual range
 
 
 def fit_line(sel, hits="latest"):
@@ -118,6 +132,43 @@ def fit_line_v2(sel, dcal):
     return lo, hi, arc, sel["Q"]
 
 
+def _perp_basis(d):
+    a = np.array([1.0, 0.0, 0.0]) if abs(d[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    e1 = np.cross(d, a)
+    e1 /= np.linalg.norm(e1)
+    return e1, np.cross(d, e1)
+
+
+def smooth_polyline(pts, start, stop, h=SPLINE_NODE_STEP, sigma_m=SPLINE_HIT_SIGMA):
+    """Spline mode (module doc): bend the straight line start -> stop through the hits `pts`
+    with the Highland prior. Returns the (n, 3) node polyline from start to stop."""
+    from reco.kalman.filter import ms_sigma_theta
+    L0 = float(np.linalg.norm(stop - start))
+    d = (stop - start) / L0
+    e1, e2 = _perp_basis(d)
+    rel = pts - start
+    t = np.clip(rel @ d, 0.0, L0)
+    n = max(int(np.ceil(L0 / h)), 2) + 1
+    tj = np.linspace(0.0, L0, n)
+    hh = tj[1] - tj[0]
+    # linear interpolation matrix hits -> nodes
+    j = np.clip((t / hh).astype(int), 0, n - 2)
+    f = t / hh - j
+    B = np.zeros((len(t), n))
+    B[np.arange(len(t)), j] = 1 - f
+    B[np.arange(len(t)), j + 1] = f
+    D = np.zeros((n - 2, n))
+    D[np.arange(n - 2), np.arange(n - 2)] = 1.0
+    D[np.arange(n - 2), np.arange(1, n - 1)] = -2.0
+    D[np.arange(n - 2), np.arange(2, n)] = 1.0
+    R = np.maximum(L0 - tj[1:-1], SPLINE_R_MIN)
+    k = ms_sigma_theta(R, 1.0) ** 2                       # rad^2 per cm
+    W = 1.0 / (k * hh ** 3)
+    A = B.T @ B / sigma_m ** 2 + D.T @ (W[:, None] * D) + 1e-9 * np.eye(n)
+    off = np.linalg.solve(A, B.T @ np.c_[rel @ e1, rel @ e2] / sigma_m ** 2)
+    return start + np.outer(tj, d) + off[:, :1] * e1 + off[:, 1:] * e2
+
+
 def load_anode_end_calib(path):
     """Return (cos_center, shift_cm) from a calibrate_anode_end.py CSV."""
     c = np.loadtxt(path, delimiter=",", ndmin=2)
@@ -167,6 +218,9 @@ def run_line(input_h5, output_h5, hits="latest", limit=None, start_range=0.0,
         if not drift_calib or hits != "latest" or anode_end_calib:
             raise ValueError("line_mode v2 needs --drift_calib, --hits latest and no --anode_end_calib")
         drift_adjust = "none"
+    if line_mode == "spline" and (not truth_h5 or hits != "latest" or anode_end_calib):
+        raise ValueError("line_mode spline needs --truth_h5, --hits latest and no --anode_end_calib")
+    bend = []
     calib = load_anode_end_calib(anode_end_calib) if anode_end_calib else None
     dcal = load_drift_calib(drift_calib) if drift_calib else None
     truth_stops = load_truth_stops(truth_h5) if truth_h5 else None
@@ -192,8 +246,16 @@ def run_line(input_h5, output_h5, hits="latest", limit=None, start_range=0.0,
             if truth_stops is not None and tstop is None:
                 n_skip += 1
                 continue
-            poly = orient_and_adjust(end_a, end_b, arc, Qd, truth_stop=tstop, calib=calib,
-                                     drift_adjust=drift_adjust, drift_calib=dcal)
+            if line_mode == "spline":
+                ends = orient_and_adjust(end_a, end_b, arc, Qd, truth_stop=tstop, drift_adjust="none")
+                poly = smooth_polyline(sel["pts"], ends[0], ends[1])
+                lin = ends[0] + np.outer(np.linspace(0, 1, len(poly)), ends[1] - ends[0])
+                bend.append((np.linalg.norm(poly - lin, axis=1).max(),
+                             np.linalg.norm(np.diff(poly, axis=0), axis=1).sum() - np.linalg.norm(ends[1] - ends[0])))
+                apply_drift_adjust(poly, drift_adjust, dcal)
+            else:
+                poly = orient_and_adjust(end_a, end_b, arc, Qd, truth_stop=tstop, calib=calib,
+                                         drift_adjust=drift_adjust, drift_calib=dcal)
             ftid = truth_ftids.get(int(event_id)) if truth_ftids is not None else None
             seg = polyline_to_segments(event_id=event_id, traj_id=0,
                                        polyline_stopping_last=poly,
@@ -213,6 +275,10 @@ def run_line(input_h5, output_h5, hits="latest", limit=None, start_range=0.0,
         if verbose_every and (n_proc + n_skip) % verbose_every == 0:
             rate = (n_proc + n_skip) / max(time.time() - t0, 1e-6)
             print(f"  [line] processed {n_proc}, skipped {n_skip} ({rate:.1f} tracks/s)", flush=True)
+    if bend:
+        b = np.array(bend)
+        print(f"  [line] spline: largest offset from the straight line [cm] median {np.median(b[:, 0]):.4f}, "
+              f"95 % {np.percentile(b[:, 0], 95):.4f}; length gain [cm] median {np.median(b[:, 1]):.5f}, 95 % {np.percentile(b[:, 1], 95):.5f}")
     out = np.concatenate(all_segs) if all_segs else np.zeros(0, dtype=SEGMENT_DTYPE)
     write_segments(output_h5, out)
     print(f"  [line] mode={line_mode} hits={hits} calib={anode_end_calib} drift={drift_adjust} ({drift_calib}): wrote {len(out):,} segments from {n_proc} tracks "
@@ -243,7 +309,7 @@ def main():
     ap.add_argument("--drift_calib", default=None,
                     help="CSV from reco/common/calibrate_drift_shift.py (for --drift_adjust calib)")
     ap.add_argument("--line_mode", choices=LINE_MODES, default="standard",
-                    help="v2: line from the calibrated hits, cathode-side end from the raw end hit (module doc)")
+                    help="v2: line from the calibrated hits, cathode-side end from the raw end hit; spline: B14 line bent through the hits with a Highland prior (module doc)")
     args = ap.parse_args()
     events = None
     if args.events_from:
