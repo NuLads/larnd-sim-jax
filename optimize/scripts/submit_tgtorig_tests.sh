@@ -158,6 +158,9 @@ for arm in "${ARMS[@]}"; do
         # B14 with Highland multiple scattering put back: B26 (extra width), B27 (scattered
         # realisation); B28 spline line reco. α on, 5 seeds each; needs reco/scripts/run_wide_line_reco.sh.
         ms4p)       for b in B26 B27 B28; do fit4 "ms4p${b}" "A11-${b}-C2-D10" RUN_TAG=_ndc; done ;;
+        # Truth fitted line B25 moved by the B14 - B25 offset perpendicular to the line: B29 (y, z) part,
+        # B30 x (drift) part. α on, 5 seeds each; needs reco/scripts/run_hybrid_line_reco.sh first.
+        hyb4p)      for b in B29 B30; do fit4 "hyb4p${b}" "A11-${b}-C2-D10" RUN_TAG=_ndc; done ;;
         # Loss with only hits of Q >= 10 ke (D10_QMIN_OVERRIDE): the α-off truth benchmarks, flow on
         # truth with α on (for the reco part) and B14, 5 seeds each. The cut is in the file names
         # as sQ5q10 (B14 keeps RUN_TAG _ndc: its name is 254 bytes).
