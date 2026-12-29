@@ -240,7 +240,7 @@ def main(config):
                                 normalization_scheme=config.normalization_scheme,
                                 normalization_scale_sigmoid=config.normalization_scale_sigmoid,
                                 normalization_scale_exp_log=config.normalization_scale_exp_log,
-                                sz_mini_bt=config.sz_mini_bt, shuffle_bt=config.shuffle_bt, shuffle_seed=config.shuffle_seed,
+                                sz_mini_bt=config.sz_mini_bt, shuffle_bt=config.shuffle_bt, shuffle_seed=config.shuffle_seed, target_noise_seed=config.target_noise_seed,
                                 resume_from=config.resume_from)
     elif config.fit_type == "scan":
         param_fit = LikelihoodProfiler(relevant_params=param_list,
@@ -388,6 +388,8 @@ if __name__ == '__main__':
                         help="Random seed for data picking if not using the whole set")
     parser.add_argument("--shuffle_seed", dest="shuffle_seed", default=42, type=int,
                         help="Random seed for shuffling the batch order within an epoch")
+    parser.add_argument("--target_noise_seed", dest="target_noise_seed", default=0, type=int,
+                        help="Noise realization of the simulated target (0: the default one used so far)")
     parser.add_argument("--vary-init", dest="vary_init", default=False, action="store_true",
                         help="Randomly sample initial guess (vs starting at nominal value)")
     parser.add_argument("--data_sz", dest="data_sz", default=None, type=int,

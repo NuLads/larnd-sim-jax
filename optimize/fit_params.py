@@ -246,6 +246,7 @@ class ParamFitter:
                  normalization_scale_sigmoid=1.0,
                  normalization_scale_exp_log=1.0,
                  sz_mini_bt=1, shuffle_bt=False, shuffle_seed=42, resume_from=None,
+                 target_noise_seed=0,
                  config = {}):
 
         self.read_target = read_target
@@ -263,6 +264,10 @@ class ParamFitter:
         self.normalization_scale_sigmoid = float(normalization_scale_sigmoid)
         self.normalization_scale_exp_log = float(normalization_scale_exp_log)
         self.target_seed = target_seed
+        # Offsets the random key of the simulated target (batch i uses i + 1 + 10^6 * seed).
+        # 0 keeps the target of earlier fits; a non-zero seed gives a new noise realization
+        # with the same target parameters, cached under its own file name.
+        self.target_noise_seed = int(target_noise_seed)
         self.target_fixed_range = target_fixed_range
         self.diffusion_in_current_sim = diffusion_in_current_sim
         self.mc_diff = mc_diff
@@ -658,7 +663,8 @@ class ParamFitter:
                 ref_hit_prob = jnp.ones(ref_adcs.shape[0]) #Assuming all hits are valid
         else:
             #Simulating the reference during the first epoch
-            fname = 'target_' + self.out_label + '/batch' + str(i) + '_target.npz'
+            _tns = f'_tns{self.target_noise_seed}' if self.target_noise_seed else ''
+            fname = 'target_' + self.out_label + '/batch' + str(i) + _tns + '_target.npz'
             if regen or not os.path.exists(fname):
                 
                 # Target generation should always produce "hits" (stochastic),
@@ -667,7 +673,7 @@ class ParamFitter:
                 if isinstance(self.sim_strategy, LUTProbabilisticSimulation):
                     target_strategy = LUTSimulation(self.response)
                 
-                prediction = target_strategy.predict(self.target_params, target, self.tgt_track_fields, rngkey=i+1)
+                prediction = target_strategy.predict(self.target_params, target, self.tgt_track_fields, rngkey=i + 1 + 1_000_000 * self.target_noise_seed)
                 
                 ref_adcs = prediction['adcs']
                 ref_pixel_x = prediction['pixel_x']

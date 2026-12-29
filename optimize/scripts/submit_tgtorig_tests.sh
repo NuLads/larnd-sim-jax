@@ -83,6 +83,16 @@ fit4() {
 }
 
 # eField + τ, Ab, kb at truth.   fit2 <arm> <CONFIG> <seed> [VAR=value ...]
+# fit4 for one target seed only (array index = seed).
+fit4s() {
+    local arm=$1 cfg=$2 sd=$3; shift 3
+    local job
+    job=$(env -u LABEL_SUFFIX CONFIG="$cfg" "$@" ITERATIONS_OVERRIDE=10000 "LR_KW_OVERRIDE=$LRD_KW" \
+          sbatch --parsable --export=ALL --array="$sd" --job-name="fo_${arm}" \
+                 --output="$RUN_DIR/${arm}-%A_%a.out" optimize/scripts/start_fit_ABCD.sh </dev/null)
+    log "$arm" "$job" "$cfg seed $sd $*"
+}
+
 fit2() {
     local arm=$1 cfg=$2 sd=$3; shift 3
     local job
@@ -161,6 +171,20 @@ for arm in "${ARMS[@]}"; do
         # Truth fitted line B25 moved by the B14 - B25 offset perpendicular to the line: B29 (y, z) part,
         # B30 x (drift) part. α on, 5 seeds each; needs reco/scripts/run_hybrid_line_reco.sh first.
         hyb4p)      for b in B29 B30; do fit4 "hyb4p${b}" "A11-${b}-C2-D10" RUN_TAG=_ndc; done ;;
+        # Statistical spread at target seed 1, 4 extra runs each of exact closure α off, flow on truth
+        # α on and B14 (α on). tns4p: other noise realizations of the simulated target
+        # (TGT_NOISE_SEED_OVERRIDE 1-4; earlier fits are 0). shf4p: other batch orders
+        # (SHUFFLE_SEED_OVERRIDE 1-4; earlier fits are 42). Tags _<c|f|b><k><n|s>.
+        tns4p)      for k in 1 2 3 4; do
+                        fit4s "tns${k}c" A11-B1-C2-D10  1 RUN_TAG=_c${k}n TGT_NOISE_SEED_OVERRIDE=$k D10_ALPHA_MODE_OVERRIDE=off
+                        fit4s "tns${k}f" A11-B1-C2-D10  1 RUN_TAG=_f${k}n TGT_NOISE_SEED_OVERRIDE=$k USE_DENSITY_OVERRIDE=1
+                        fit4s "tns${k}b" A11-B14-C2-D10 1 RUN_TAG=_b${k}n TGT_NOISE_SEED_OVERRIDE=$k
+                    done ;;
+        shf4p)      for k in 1 2 3 4; do
+                        fit4s "shf${k}c" A11-B1-C2-D10  1 RUN_TAG=_c${k}s SHUFFLE_SEED_OVERRIDE=$k D10_ALPHA_MODE_OVERRIDE=off
+                        fit4s "shf${k}f" A11-B1-C2-D10  1 RUN_TAG=_f${k}s SHUFFLE_SEED_OVERRIDE=$k USE_DENSITY_OVERRIDE=1
+                        fit4s "shf${k}b" A11-B14-C2-D10 1 RUN_TAG=_b${k}s SHUFFLE_SEED_OVERRIDE=$k
+                    done ;;
         # Loss with only hits of Q >= 10 ke (D10_QMIN_OVERRIDE): the α-off truth benchmarks, flow on
         # truth with α on (for the reco part) and B14, 5 seeds each. The cut is in the file names
         # as sQ5q10 (B14 keeps RUN_TAG _ndc: its name is 254 bytes).

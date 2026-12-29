@@ -47,6 +47,11 @@ TARGET_SEED=${TARGET_SEED_OVERRIDE:-$SLURM_ARRAY_TASK_ID}
 BATCH_SIZE=200
 MAX_NBATCH=${MAX_NBATCH_OVERRIDE:-5000}
 ITERATIONS=${ITERATIONS_OVERRIDE:-10000}
+# Seeds not in the label (put them in RUN_TAG): SHUFFLE_SEED_OVERRIDE = batch order within each
+# epoch (default 42, as in every earlier fit); TGT_NOISE_SEED_OVERRIDE = noise realization of the
+# simulated target (default 0, as in every earlier fit; others are cached as batch<i>_tns<k>_target.npz).
+SHUFFLE_SEED=${SHUFFLE_SEED_OVERRIDE:-42}
+TGT_NOISE_SEED=${TGT_NOISE_SEED_OVERRIDE:-0}
 TEST_NAME=${TEST_NAME_OVERRIDE:-fit_noise}
 LABEL_SUFFIX=${LABEL_SUFFIX:-}
 # RUN_TAG: free-form tag appended to the output label to keep test campaigns apart
@@ -756,6 +761,8 @@ python3 -m optimize.example_run \
     --lr_scheduler ${LR_SCHEDULER} \
     --lr_kw '${LR_KW}' \
     --shuffle_bt \
+    --shuffle_seed ${SHUFFLE_SEED} \
+    --target_noise_seed ${TGT_NOISE_SEED} \
     --normalization_scheme ${NORM} \
     --dedx_density_mode ${DEDX_DENSITY_MODE} \
     ${PROB_FLAG} \
