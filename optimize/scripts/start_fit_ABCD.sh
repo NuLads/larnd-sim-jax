@@ -646,6 +646,12 @@ elif [ "$CONF_D" == "D11" ]; then
     LOSS_KW="{\"distance_metric\": \"mmd\", \"mmd_sigma_Q_ke\": 5.0, \"mmd_sigma_drift_tick\": 500.0, \"per_track_scale_mode\": \"${D11_ALPHA_MODE}\", \"per_track_scale_prior_log_sigma\": ${_PRIOR_JSON}}"
 fi
 
+# INPUT_FILE_SIM_OVERRIDE: sim input file instead of the config's (with B_LABEL_OVERRIDE for the
+# label), e.g. for scans over a family of samples that do not each need a B config.
+if [ -n "${INPUT_FILE_SIM_OVERRIDE:-}" ]; then
+    INPUT_FILE_SIM=$INPUT_FILE_SIM_OVERRIDE
+    B_LABEL=${B_LABEL_OVERRIDE:?set B_LABEL_OVERRIDE with INPUT_FILE_SIM_OVERRIDE}
+fi
 PARAMS=${PARAMS_OVERRIDE:-optimize/scripts/param_list_${CONFIG}.yaml}
 # NPAR_TAG: label slot for the fitted-parameter set (default 4par).
 NPAR_TAG=${NPAR_TAG:-4par}

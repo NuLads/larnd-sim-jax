@@ -83,11 +83,11 @@ fit4() {
 }
 
 # eField + τ, Ab, kb at truth.   fit2 <arm> <CONFIG> <seed> [VAR=value ...]
-# fit4 for one target seed only (array index = seed).
+# fit4 for one target seed only (array index = seed); the arm's own settings come last and win.
 fit4s() {
     local arm=$1 cfg=$2 sd=$3; shift 3
     local job
-    job=$(env -u LABEL_SUFFIX CONFIG="$cfg" "$@" ITERATIONS_OVERRIDE=10000 "LR_KW_OVERRIDE=$LRD_KW" \
+    job=$(env -u LABEL_SUFFIX CONFIG="$cfg" ITERATIONS_OVERRIDE=10000 "LR_KW_OVERRIDE=$LRD_KW" "$@" \
           sbatch --parsable --export=ALL --array="$sd" --job-name="fo_${arm}" \
                  --output="$RUN_DIR/${arm}-%A_%a.out" optimize/scripts/start_fit_ABCD.sh </dev/null)
     log "$arm" "$job" "$cfg seed $sd $*"
@@ -175,6 +175,19 @@ for arm in "${ARMS[@]}"; do
         # α on and B14 (α on). tns4p: other noise realizations of the simulated target
         # (TGT_NOISE_SEED_OVERRIDE 1-4; earlier fits are 0). shf4p: other batch orders
         # (SHUFFLE_SEED_OVERRIDE 1-4; earlier fits are 42). Tags _<c|f|b><k><n|s>.
+        # Loss against the line's sideways position: 1-D 1/τ scans (9 points, ±8e-5 /µs) at target seed 1,
+        # Ab/kb/eField at truth in sim and target, α on, on B25 + λ × (B14 sideways offset):
+        # λ = 0 is B25, λ = 1 is B29; others from reco/scripts/run_offset_scan_samples.sh.
+        oscan)      D=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-
+                    SUF=_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+                    for lt in m1p0 m0p5 0p0 0p5 1p0 1p5 2p0; do
+                        case $lt in 0p0) f=${D}truth_line_fit${SUF};; 1p0) f=${D}hybrid_line_sideways${SUF};;
+                                    *) f=${D}hybrid_line_sideways_s${lt}${SUF};; esac
+                        fit4s "osc${lt}" A11-B29-C2-D10 1 RUN_TAG=_os FIT_TYPE=scan TEST_NAME_OVERRIDE=scan NPAR_TAG=1par \
+                            PARAMS_OVERRIDE=optimize/scripts/param_list_A2-B5-C2-D10_1par_lt.yaml ITERATIONS_OVERRIDE=9 \
+                            INPUT_FILE_SIM_OVERRIDE=$f B_LABEL_OVERRIDE=hsl_${lt} \
+                            "EXTRA_FIT_ARGS=--set_target_vals lifetime ${LT_TRUTH[1]} --set_init_params Ab ${AB_TRUTH[1]} kb ${KB_TRUTH[1]} eField ${EF_TRUTH[1]} --scan_init_in_target --scan_inv_halfwidth 8e-5"
+                    done ;;
         tns4p)      for k in 1 2 3 4; do
                         fit4s "tns${k}c" A11-B1-C2-D10  1 RUN_TAG=_c${k}n TGT_NOISE_SEED_OVERRIDE=$k D10_ALPHA_MODE_OVERRIDE=off
                         fit4s "tns${k}f" A11-B1-C2-D10  1 RUN_TAG=_f${k}n TGT_NOISE_SEED_OVERRIDE=$k USE_DENSITY_OVERRIDE=1

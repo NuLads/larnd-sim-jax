@@ -10,7 +10,8 @@ The part of D along the base line (a range mismatch) is removed: D_perp = D - (D
   --mode sideways  base line moved by the (y, z) part of D_perp: the drift coordinate x stays true.
   --mode drift     base line moved by the x part of D_perp: the pixel-plane position stays true.
 
-The two parts add up to D_perp. The moved line runs between the moved base end points and is cut into
+The two parts add up to D_perp. --scale multiplies the moved part (default 1; 0 gives the base line,
+-1 the same offset in the opposite direction), for scans of the loss against the offset size. The moved line runs between the moved base end points and is cut into
 0.01 cm segments with the same stepper as the other line samples (R from the stop end, R < --min_range
 dropped). The (y, z) part has a small component along the track for tracks at an angle to the drift
 axis (-D_perp,x * u_x); R comes from the moved line itself, so it stays consistent.
@@ -55,6 +56,7 @@ def main():
     ap.add_argument("--mode", choices=MODES, required=True)
     ap.add_argument("--seg_step", type=float, default=0.01)
     ap.add_argument("--min_range", type=float, default=0.05)
+    ap.add_argument("--scale", type=float, default=1.0, help="multiplies the applied offset (default 1)")
     ap.add_argument("--limit", type=int, default=None, help="first N tracks only")
     args = ap.parse_args()
     t0 = time.time()
@@ -79,7 +81,7 @@ def main():
             off[:, 0] = 0.0
         else:
             off[:, 1:] = 0.0
-        poly = base + off
+        poly = base + args.scale * off
         seg = polyline_to_segments(event_id=int(e), traj_id=0, polyline_stopping_last=poly,
                                    seg_step=args.seg_step, start_range=0.0,
                                    file_traj_id=int(cb["file_traj_id"][0]))
@@ -95,7 +97,7 @@ def main():
     write_segments(args.output, out)
     g = {k: np.array([d[k] for d in dg]) for k in dg[0]}
     pct = lambda x: f"median {np.median(x):.4f}, mean {x.mean():.4f}, 95 % {np.percentile(x, 95):.4f}"
-    print(f"mode {args.mode}: {len(dg)} tracks, {len(out):,} segments in {time.time() - t0:.0f} s -> {args.output}")
+    print(f"mode {args.mode}, scale {args.scale:g}: {len(dg)} tracks, {len(out):,} segments in {time.time() - t0:.0f} s -> {args.output}")
     print(f"  donor - base, mean of the two ends [cm]: perpendicular {pct(g['perp'])}")
     print(f"    (y, z) part {pct(g['yz'])}")
     print(f"    x part towards the anode: mean {g['xdrift'].mean():+.4f}, median {np.median(g['xdrift']):+.4f}, sd {g['xdrift'].std():.4f}")
