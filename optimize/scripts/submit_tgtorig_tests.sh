@@ -188,6 +188,24 @@ for arm in "${ARMS[@]}"; do
                             INPUT_FILE_SIM_OVERRIDE=$f B_LABEL_OVERRIDE=hsl_${lt} \
                             "EXTRA_FIT_ARGS=--set_target_vals lifetime ${LT_TRUTH[1]} --set_init_params Ab ${AB_TRUTH[1]} kb ${KB_TRUTH[1]} eField ${EF_TRUTH[1]} --scan_init_in_target --scan_inv_halfwidth 8e-5"
                     done ;;
+        # Per-track sideways-offset nuisance (fix 1, --track_offset): a 2-D pixel-plane shift per sim
+        # track, fitted with the loss gradient (per-track Adam, lr 0.01 cm, prior 0.05 cm).
+        # toffval: offsets only, at fixed parameters (τ set equal in sim and target, Ab/kb/eField nominal
+        # in both; 10 offset-only epochs with the step falling to 1/10, then 1 iteration), target seed 1,
+        # α on. Diagnostics of what the offsets do: B29 (should move against B14's sideways offset), B25
+        # (truth line), B14, B1 (true segments with flow: should stay near 0).
+        toffval)    for b in B29 B25 B14 B1; do
+                        dens=(); [ "$b" = B1 ] && dens=(USE_DENSITY_OVERRIDE=1)
+                        fit4s "toffv${b}" "A11-${b}-C2-D10" 1 RUN_TAG=_tv TEST_NAME_OVERRIDE=toffval NPAR_TAG=1par \
+                            PARAMS_OVERRIDE=optimize/scripts/param_list_A2-B5-C2-D10_1par_lt.yaml ITERATIONS_OVERRIDE=1 "${dens[@]}" \
+                            "EXTRA_FIT_ARGS=--set_target_vals lifetime ${LT_TRUTH[1]} --set_init_params lifetime ${LT_TRUTH[1]} --track_offset --track_offset_prefit_epochs 10"
+                    done ;;
+        # toff4p: 4-par fits, 5 seeds, with the offsets (10 offset-only epochs first, ~1 h) on B29, B14
+        # and flow on truth (α on; the reco part is taken against this one).
+        toff4p)     TOFF="EXTRA_FIT_ARGS=--track_offset --track_offset_prefit_epochs 10"
+                    fit4 toff4pB29 A11-B29-C2-D10 RUN_TAG=_to "$TOFF"
+                    fit4 toff4pB14 A11-B14-C2-D10 RUN_TAG=_to "$TOFF"
+                    fit4 toff4pB1  A11-B1-C2-D10  RUN_TAG=_tof USE_DENSITY_OVERRIDE=1 "$TOFF" ;;
         tns4p)      for k in 1 2 3 4; do
                         fit4s "tns${k}c" A11-B1-C2-D10  1 RUN_TAG=_c${k}n TGT_NOISE_SEED_OVERRIDE=$k D10_ALPHA_MODE_OVERRIDE=off
                         fit4s "tns${k}f" A11-B1-C2-D10  1 RUN_TAG=_f${k}n TGT_NOISE_SEED_OVERRIDE=$k USE_DENSITY_OVERRIDE=1

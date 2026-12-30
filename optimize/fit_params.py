@@ -247,6 +247,8 @@ class ParamFitter:
                  normalization_scale_exp_log=1.0,
                  sz_mini_bt=1, shuffle_bt=False, shuffle_seed=42, resume_from=None,
                  target_noise_seed=0,
+                 track_offset=False, track_offset_lr=0.01, track_offset_prior=0.05,
+                 track_offset_prefit_epochs=0,
                  config = {}):
 
         self.read_target = read_target
@@ -268,6 +270,15 @@ class ParamFitter:
         # 0 keeps the target of earlier fits; a non-zero seed gives a new noise realization
         # with the same target parameters, cached under its own file name.
         self.target_noise_seed = int(target_noise_seed)
+        # Per-track sideways offset nuisance (fix 1): a 2-D shift of every segment of a track in the
+        # pixel plane (sim x, y; sim z is the drift axis after swap_xz), fitted per track with its own
+        # Adam state from the gradient of the same loss. Gaussian prior of width track_offset_prior [cm]
+        # per component, on the NLL scale (loss x n_tgt_hits). Only the simulation is shifted.
+        self.track_offset = bool(track_offset)
+        self.track_offset_lr = float(track_offset_lr)
+        self.track_offset_prior = float(track_offset_prior)
+        self.track_offset_prefit_epochs = int(track_offset_prefit_epochs)
+        self._toff_index = None
         self.target_fixed_range = target_fixed_range
         self.diffusion_in_current_sim = diffusion_in_current_sim
         self.mc_diff = mc_diff
@@ -789,11 +800,94 @@ class ParamFitter:
             self.training_history['opt_state'] = self.opt_state
         if self.resume_from is not None:
             self.training_history['resumed_from'] = self.resume_from
+        if getattr(self, 'track_offset', False) and self._toff_index is not None:
+            self.training_history['track_offsets_state'] = dict(d=self._toff.copy(), m=self._toff_m.copy(),
+                                                                v=self._toff_v.copy(), t=self._toff_t.copy(),
+                                                                event_ids=self._toff_ids.copy())
 
         with open(f'fit_result/{self.test_name}/history_iter{self.total_iter}_{self.out_label}.pkl', "wb") as f_history:
             pickle.dump(self.training_history, f_history)
 
-    def compute_loss(self, tracks, i, ref_adcs, ref_pixel_x, ref_pixel_y, ref_pixel_z, ref_ticks, ref_hit_prob, ref_event, ref_pixel_id, with_loss=True, with_grad=True, with_hess=False, epoch=0, use_physical_params=False):
+    # ---------------- per-track sideways offsets (fix 1) ----------------
+    def init_track_offsets(self, dataloader):
+        """Allocate one 2-D offset (+ Adam moments) per global event id in the sim dataset."""
+        dataset = getattr(dataloader, 'dataset', None)
+        if dataset is None or not hasattr(dataset, 'get_batch_global_event_ids'):
+            raise ValueError("track_offset needs a dataset with get_batch_global_event_ids")
+        per_batch = dataset.get_batch_global_event_ids()
+        all_ids = np.unique(np.concatenate([np.asarray(b, dtype=np.int64) for b in per_batch]))
+        self._toff_ids = all_ids
+        self._toff_index = {int(e): k for k, e in enumerate(all_ids)}
+        self._toff_batch_idx = [np.array([self._toff_index[int(e)] for e in np.asarray(b, dtype=np.int64)], dtype=np.int64)
+                                for b in per_batch]
+        n = all_ids.size
+        self._toff = np.zeros((n, 2), dtype=np.float64)
+        self._toff_m = np.zeros((n, 2), dtype=np.float64)
+        self._toff_v = np.zeros((n, 2), dtype=np.float64)
+        self._toff_t = np.zeros((n,), dtype=np.int64)
+        f = self.sim_track_fields
+        self._toff_evt_col = f.index(self.evt_id)
+        self._toff_cols = (np.array([f.index(c) for c in ('x', 'x_start', 'x_end') if c in f]),
+                           np.array([f.index(c) for c in ('y', 'y_start', 'y_end') if c in f]))
+        self.training_history.setdefault('track_offset_rms_iter', [])
+        self.training_history.setdefault('track_offset_prefit', [])
+        logger.info(f"track_offset: {n} tracks, lr {self.track_offset_lr} cm, prior {self.track_offset_prior} cm, "
+                    f"prefit epochs {self.track_offset_prefit_epochs}, shifted columns {self._toff_cols}")
+
+    def apply_track_offsets(self, tracks, offs):
+        """Shift every segment by its track's offset; offs has one row per local event id of the batch.
+        Returns (shifted tracks, per-segment shift). The tracks are shifted with the gradient stopped:
+        a traced track array would make every derived quantity (drift times, ...) carry a tangent and
+        the backward pass runs out of memory. The gradient enters only through the sub-pixel
+        charge-sharing weights in simulate_drift_new (xy_shift)."""
+        evt = jnp.clip(tracks[:, self._toff_evt_col].astype(jnp.int32), 0, offs.shape[0] - 1)
+        o = offs[evt]
+        oc = jax.lax.stop_gradient(o)
+        tracks = tracks.at[:, self._toff_cols[0]].add(oc[:, 0:1])
+        tracks = tracks.at[:, self._toff_cols[1]].add(oc[:, 1:2])
+        return tracks, o
+
+    def _predict(self, physical_params, tracks, rngkey, offs):
+        if offs is None:
+            return self.sim_strategy.predict(physical_params, tracks, self.sim_track_fields, rngkey)
+        trk, shift = self.apply_track_offsets(tracks, offs)
+        return self.sim_strategy.predict(physical_params, trk, self.sim_track_fields, rngkey, xy_shift=shift)
+
+    def batch_track_offsets(self, i):
+        return jnp.asarray(self._toff[self._toff_batch_idx[i]], dtype=jnp.float32)
+
+    def update_track_offsets(self, i, g_off, aux, n_hits_fallback, lr_scale=1.0, b1=0.9, b2=0.999, eps=1e-12):
+        """Per-track Adam step on (loss gradient + prior gradient); the loss is a per-hit mean, so the
+        prior |d|^2 / (2 s^2) on the NLL scale enters the loss scale divided by the batch's target hits."""
+        idx = self._toff_batch_idx[i]
+        n_hits = None
+        if aux is not None and 'n_tgt_hits' in aux:
+            n_hits = float(aux['n_tgt_hits'])
+        if not n_hits or not np.isfinite(n_hits):
+            n_hits = float(n_hits_fallback)
+        d = self._toff[idx]
+        g = np.asarray(g_off, dtype=np.float64)[:idx.size] + d / (self.track_offset_prior ** 2 * max(n_hits, 1.0))
+        m = b1 * self._toff_m[idx] + (1 - b1) * g
+        v = b2 * self._toff_v[idx] + (1 - b2) * g * g
+        t = self._toff_t[idx] + 1
+        m_hat = m / (1 - b1 ** t)[:, None]
+        v_hat = v / (1 - b2 ** t)[:, None]
+        self._toff[idx] = d - self.track_offset_lr * lr_scale * m_hat / (np.sqrt(v_hat) + eps)
+        self._toff_m[idx], self._toff_v[idx], self._toff_t[idx] = m, v, t
+
+    def track_offset_lr_scale(self, step):
+        """Follow the shape of the main LR schedule (warm-up and decay), normalised to its peak."""
+        if not getattr(self, 'learning_rates', None):
+            return 1.0
+        sched = self.learning_rates[self.relevant_params_list[0]]
+        if not hasattr(self, '_toff_lr_peak'):
+            self._toff_lr_peak = max(float(sched(k)) for k in range(0, 20001, 50)) or 1.0
+        return float(sched(step)) / self._toff_lr_peak
+
+    def compute_loss(self, tracks, i, ref_adcs, ref_pixel_x, ref_pixel_y, ref_pixel_z, ref_ticks, ref_hit_prob, ref_event, ref_pixel_id, with_loss=True, with_grad=True, with_hess=False, epoch=0, use_physical_params=False, track_offsets=None):
+        # track_offsets: (n_local_events, 2) pixel-plane shifts of the sim tracks; when given, the gradient
+        # w.r.t. them is stored in self.last_track_offset_grad (param grads are returned as before).
+        self.last_track_offset_grad = None
         if self.probabilistic_sim:
             rngkey = None
         else:
@@ -825,12 +919,14 @@ class ParamFitter:
         }
 
         if use_physical_params:
-            def loss_wrapper(physical_params):
+            def loss_wrapper(physical_params, offs=track_offsets):
                 physical_params = self._apply_linked_diffusion(physical_params)
-                prediction = self.sim_strategy.predict(physical_params, tracks, self.sim_track_fields, rngkey)
+                prediction = self._predict(physical_params, tracks, rngkey, offs)
                 return self.loss_strategy.compute(physical_params, prediction, target_data)
 
-            if with_loss and with_grad:
+            if with_grad and track_offsets is not None:
+                (loss_val, aux), (grads, self.last_track_offset_grad) = value_and_grad(loss_wrapper, argnums=(0, 1), has_aux=True)(self.current_params, track_offsets)
+            elif with_loss and with_grad:
                 (loss_val, aux), grads = value_and_grad(loss_wrapper, has_aux=True)(self.current_params)
             elif with_loss:
                 loss_val, aux = loss_wrapper(self.current_params)
@@ -840,7 +936,7 @@ class ParamFitter:
             if with_hess:
                 hess, aux_hess = jax.jacfwd(jax.jacrev(loss_wrapper, has_aux=True), has_aux=True)(self.current_params)
         else:
-            def loss_wrapper(norm_params_input):
+            def loss_wrapper(norm_params_input, offs=track_offsets):
                 # Map from unconstrained space to physical space internally
                 if self.normalization_scheme == "divide":
                     new_phys = {
@@ -854,11 +950,13 @@ class ParamFitter:
                     }
                 physical_params = self.ref_params.replace(**new_phys)
                 physical_params = self._apply_linked_diffusion(physical_params)
-                prediction = self.sim_strategy.predict(physical_params, tracks, self.sim_track_fields, rngkey)
+                prediction = self._predict(physical_params, tracks, rngkey, offs)
                 return self.loss_strategy.compute(physical_params, prediction, target_data)
 
-            # Differentiate with respect to norm_params
-            if with_loss and with_grad:
+            # Differentiate with respect to norm_params (and the track offsets, if given)
+            if with_grad and track_offsets is not None:
+                (loss_val, aux), (grads, self.last_track_offset_grad) = value_and_grad(loss_wrapper, argnums=(0, 1), has_aux=True)(self.norm_params, track_offsets)
+            elif with_loss and with_grad:
                 (loss_val, aux), grads = value_and_grad(loss_wrapper, has_aux=True)(self.norm_params)
             elif with_loss:
                 loss_val, aux = loss_wrapper(self.norm_params)
@@ -1359,6 +1457,29 @@ class GradientDescentFitter(ParamFitter):
     def add_grads(self, g1, g2):
         return jax.tree_util.tree_map(lambda a, b: a + b, g1, g2)
 
+    def prefit_track_offsets(self, dataloader_sim, target):
+        """Offset-only passes over all batches at the initial parameters, before the parameter fit.
+        Each track gets one update per pass; the step size falls linearly from lr to lr/10."""
+        n_ep = self.track_offset_prefit_epochs
+        for ep in range(n_ep):
+            lr_scale = 1.0 - 0.9 * ep / max(n_ep - 1, 1)
+            indices = np.arange(len(dataloader_sim))
+            np.random.default_rng(10_000 + ep).shuffle(indices)
+            losses = []
+            for i in tqdm(indices, desc=f"track-offset prefit {ep}"):
+                trk = jax.device_put(dataloader_sim[i].reshape(-1, len(self.sim_track_fields)))
+                evts_sim = self.get_batch_global_event_ids(dataloader_sim, i, trk)
+                this_target = target if self.read_target else jax.device_put(target[i].reshape(-1, len(self.tgt_track_fields)))
+                ref = self.get_simulated_target(this_target, i, evts_sim, regen=False)
+                loss_val, _, aux, _, _ = self.compute_loss(trk, i, *ref, epoch=0, with_loss=True, with_grad=True,
+                                                           track_offsets=self.batch_track_offsets(i))
+                self.update_track_offsets(i, self.last_track_offset_grad, aux, jnp.sum(ref[0] > 0), lr_scale=lr_scale)
+                losses.append(float(loss_val))
+            rms = float(np.sqrt(np.mean(self._toff ** 2)))
+            self.training_history['track_offset_prefit'].append({'epoch': ep, 'mean_loss': float(np.mean(losses)), 'offset_rms': rms,
+                                                                 'lr_scale': lr_scale, 'd': self._toff.astype(np.float32).copy()})
+            logger.info(f"track-offset prefit epoch {ep}: mean loss {np.mean(losses):.6f}, offset rms {rms:.4f} cm")
+
     def fit(self, dataloader_sim, target, epochs=300, iterations=None, save_freq=10, print_freq=1):
 
         self.prepare_fit()
@@ -1387,6 +1508,15 @@ class GradientDescentFitter(ParamFitter):
 
         if iterations is not None:
             epochs = iterations // len(dataloader_sim) + 1
+
+        if self.track_offset:
+            self.init_track_offsets(dataloader_sim)
+            st = self.training_history.get('track_offsets_state')
+            if self.resumed and st is not None:
+                self._toff, self._toff_m, self._toff_v, self._toff_t = (np.array(st[k]) for k in ('d', 'm', 'v', 't'))
+                logger.info("track_offset: restored offsets from checkpoint")
+            elif self.track_offset_prefit_epochs > 0:
+                self.prefit_track_offsets(dataloader_sim, target)
 
         # The training loop
         # total_iter = 0
@@ -1429,7 +1559,12 @@ class GradientDescentFitter(ParamFitter):
                         ref_ticks, ref_hit_prob, ref_event, ref_pixel_id,
                         epoch=epoch, with_loss=True, with_grad=True,
                         with_hess=_with_hess,
+                        track_offsets=(self.batch_track_offsets(i) if self.track_offset else None),
                     )
+                    if self.track_offset:
+                        self.update_track_offsets(i, self.last_track_offset_grad, aux, jnp.sum(ref_adcs > 0),
+                                                  lr_scale=self.track_offset_lr_scale(total_iter))
+                        self.training_history['track_offset_rms_iter'].append(float(np.sqrt(np.mean(self._toff ** 2))))
 
                     # split the code, ugly, but no additional operation if there's no averaging
                     if self.sz_mini_bt > 1:

@@ -108,9 +108,9 @@ class LUTProbabilisticSimulation(SimulationStrategy):
     def __init__(self, response):
         self.response = response
 
-    def predict(self, params, tracks, fields, rngkey):
+    def predict(self, params, tracks, fields, rngkey, xy_shift=None):
         
-        wfs, unique_pixels = simulate_wfs(params, self.response, tracks, fields)
+        wfs, unique_pixels = simulate_wfs(params, self.response, tracks, fields, xy_shift=xy_shift)
 
         unique_pixels = pad_to_closest_multiple(unique_pixels, multiple=128, pad_value=-1, pad_front=True)
         wfs = pad_to_closest_multiple(wfs, dims_to_pad=(0,), multiple=128, pad_value=0.0, pad_front=True)

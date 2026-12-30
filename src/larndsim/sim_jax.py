@@ -398,7 +398,7 @@ def simulate_parametrized(params: Any, tracks: jnp.ndarray, fields: List[str], r
     return adcs[:nb_valid], pixel_x[:nb_valid], pixel_y[:nb_valid], pixel_z[:nb_valid], ticks[:nb_valid], hit_prob[:nb_valid], event[:nb_valid], unique_pixels[:nb_valid]
 
 @partial(jit, static_argnames=['fields'])
-def simulate_drift_new(params, tracks, fields):
+def simulate_drift_new(params, tracks, fields, xy_shift=None):
     # Cache field indices for better performance
     x_idx = fields.index("x")
     y_idx = fields.index("y")
@@ -431,6 +431,12 @@ def simulate_drift_new(params, tracks, fields):
     borders = jnp.take(params.tpc_borders, main_electrons[:, pixel_plane_idx].astype(int), axis=0)
     x0 = (main_electrons[:, x_idx] - borders[:, 0, 0]) % width
     y0 = (main_electrons[:, y_idx] - borders[:, 1, 0]) % width
+    if xy_shift is not None:
+        # Per-segment pixel-plane shift (track-offset nuisance). The shift is already in the track
+        # positions (as a constant); here only its gradient is injected, through the sub-pixel
+        # charge-sharing weights. The added term is zero in value.
+        x0 = x0 + (xy_shift[:, 0] - jax.lax.stop_gradient(xy_shift[:, 0]))
+        y0 = y0 + (xy_shift[:, 1] - jax.lax.stop_gradient(xy_shift[:, 1]))
     sigma = main_electrons[:, tran_diff_idx]
     tran_diff_weights = density_2d(bins, x0, y0, sigma)
 
@@ -712,7 +718,7 @@ def fee_sim_from_split(params, padded_small_nb, padded_large_nb, wfs, mask_small
 
     return charge_distrib, ticks_distrib
 
-def simulate_wfs(params, response_template, tracks, fields):
+def simulate_wfs(params, response_template, tracks, fields, xy_shift=None):
     """
     Simulates the signal from the drifted electrons and returns waveforms and unique pixel identifiers.
     
@@ -734,7 +740,7 @@ def simulate_wfs(params, response_template, tracks, fields):
               the simulation, with shape (Npixels,).
     """
 
-    main_pixels, pixels, nelectrons, t0_after_diff, long_diff, currents_idx, pIDs_neigh, currents_idx_neigh, nelectrons_neigh, t0_neigh = simulate_drift_new(params, tracks, fields)
+    main_pixels, pixels, nelectrons, t0_after_diff, long_diff, currents_idx, pIDs_neigh, currents_idx_neigh, nelectrons_neigh, t0_neigh = simulate_drift_new(params, tracks, fields, xy_shift=xy_shift)
 
     ################################################
     ################################################
