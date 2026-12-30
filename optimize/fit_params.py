@@ -248,7 +248,7 @@ class ParamFitter:
                  sz_mini_bt=1, shuffle_bt=False, shuffle_seed=42, resume_from=None,
                  target_noise_seed=0,
                  track_offset=False, track_offset_lr=0.01, track_offset_prior=0.05,
-                 track_offset_prefit_epochs=0,
+                 track_offset_prefit_epochs=0, shift_marginal=None, shift_marginal_sigma=0.04,
                  config = {}):
 
         self.read_target = read_target
@@ -279,6 +279,31 @@ class ParamFitter:
         self.track_offset_prior = float(track_offset_prior)
         self.track_offset_prefit_epochs = int(track_offset_prefit_epochs)
         self._toff_index = None
+        # Sideways-shift marginalisation (fix 2): no per-track position is fitted. Each batch is
+        # simulated K times with every track moved by a fixed pixel-plane shift sigma * u_k, in the
+        # track's own frame (u = (perpendicular, along) the track's pixel-plane projection), and the
+        # marginal LLHD uses the weighted mixture of the K predictions (Gauss-Hermite type weights
+        # for a Gaussian position error of width shift_marginal_sigma [cm] per component).
+        #   perp3: u_perp in {0, +sqrt3, -sqrt3}, w {2/3, 1/6, 1/6}       (1-D, exact to degree 5)
+        #   2d4:   u in {(+-sqrt2, 0), (0, +-sqrt2)}, w 1/4 each            (2-D, exact to degree 3)
+        #   2d5:   (0, 0) w 1/2; (+-2, 0), (0, +-2) w 1/8 each              (2-D, exact to degree 3)
+        rules = {
+            'perp3': ([(0.0, 0.0), (3 ** 0.5, 0.0), (-3 ** 0.5, 0.0)], [2 / 3, 1 / 6, 1 / 6]),
+            '2d4': ([(2 ** 0.5, 0.0), (-2 ** 0.5, 0.0), (0.0, 2 ** 0.5), (0.0, -2 ** 0.5)], [0.25] * 4),
+            '2d5': ([(0.0, 0.0), (2.0, 0.0), (-2.0, 0.0), (0.0, 2.0), (0.0, -2.0)], [0.5] + [0.125] * 4),
+        }
+        self.shift_marginal = shift_marginal if shift_marginal not in (None, '', 'none', 'off') else None
+        self.shift_marginal_sigma = float(shift_marginal_sigma)
+        if self.shift_marginal is not None:
+            if self.shift_marginal not in rules:
+                raise ValueError(f"shift_marginal must be one of {sorted(rules)}")
+            if self.track_offset:
+                raise ValueError("shift_marginal and track_offset cannot be combined")
+            pts, w = rules[self.shift_marginal]
+            self._smix_pts = np.asarray(pts, dtype=np.float32) * self.shift_marginal_sigma
+            self._smix_logw = np.log(np.asarray(w, dtype=np.float32))
+            logger.info(f"shift_marginal {self.shift_marginal}: sigma {self.shift_marginal_sigma} cm, "
+                        f"{len(w)} copies, shifts (perp, along) [cm] {self._smix_pts.tolist()}, weights {w}")
         self.target_fixed_range = target_fixed_range
         self.diffusion_in_current_sim = diffusion_in_current_sim
         self.mc_diff = mc_diff
@@ -853,6 +878,79 @@ class ParamFitter:
         trk, shift = self.apply_track_offsets(tracks, offs)
         return self.sim_strategy.predict(physical_params, trk, self.sim_track_fields, rngkey, xy_shift=shift)
 
+    def shifted_track_copies(self, tracks):
+        """Fix 2: K copies of the batch, every track moved by its quadrature shift. The track frame
+        comes from the principal axis of the segments' pixel-plane steps (sign-free):
+        along = (cos phi, sin phi), perp = (-sin phi, cos phi), phi = atan2(2 Sxy, Sxx - Syy) / 2.
+        The shifts are constants (no gradient)."""
+        f = self.sim_track_fields
+        evt = tracks[:, f.index(self.evt_id)].astype(jnp.int32)
+        evt = jnp.clip(evt, 0, tracks.shape[0] - 1)
+        dx = tracks[:, f.index('x_end')] - tracks[:, f.index('x_start')]
+        dy = tracks[:, f.index('y_end')] - tracks[:, f.index('y_start')]
+        n = tracks.shape[0]
+        sxx = jax.ops.segment_sum(dx * dx, evt, num_segments=n)
+        syy = jax.ops.segment_sum(dy * dy, evt, num_segments=n)
+        sxy = jax.ops.segment_sum(dx * dy, evt, num_segments=n)
+        phi = 0.5 * jnp.arctan2(2 * sxy, sxx - syy)[evt]
+        c, s_ = jnp.cos(phi), jnp.sin(phi)
+        cx = jnp.array([f.index(k) for k in ('x', 'x_start', 'x_end') if k in f])
+        cy = jnp.array([f.index(k) for k in ('y', 'y_start', 'y_end') if k in f])
+        out = []
+        for u_perp, u_along in self._smix_pts:
+            sx = -s_ * float(u_perp) + c * float(u_along)
+            sy = c * float(u_perp) + s_ * float(u_along)
+            t = tracks.at[:, cx].add(sx[:, None]).at[:, cy].add(sy[:, None])
+            out.append(jax.lax.stop_gradient(t))
+        return out
+
+    def _norm_to_phys(self, norm_params_input):
+        """Normalised fit parameters -> physical parameters (same mapping as compute_loss)."""
+        if self.normalization_scheme == "divide":
+            new_phys = {key: getattr(norm_params_input, key) * getattr(self.params_normalization, key)
+                        for key in self.relevant_params_list}
+        else:
+            new_phys = {key: map_norm_to_phys(getattr(norm_params_input, key), key, scheme=self.normalization_scheme,
+                                              scale=self._norm_scale_for_scheme())
+                        for key in self.relevant_params_list}
+        return self._apply_linked_diffusion(self.ref_params.replace(**new_phys))
+
+    def _mixture_value_and_grad(self, x, to_phys, tracks, rngkey, target_data, with_grad=True):
+        """Fix 2: loss (and gradient w.r.t. x) of the marginal LLHD of the weighted mixture of the
+        shifted copies, at the memory cost of one copy:
+          pass 1: every copy forward only -> per-copy terms T_k; loss = C(x, T_1..T_K) and its
+                  cotangents dC/dT_k, dC/dx (C is the cheap combine step);
+          pass 2: one copy at a time, VJP of T_k(x) with dC/dT_k; grad = dC/dx + sum_k VJP_k.
+        The forward simulation is deterministic, so pass 2 reproduces pass 1's T_k. (Differentiating
+        all copies at once keeps K copies of residuals and runs out of GPU memory; jax.checkpoint
+        cannot be used because simulate_wfs needs concrete track positions.)"""
+        ls = self.loss_strategy
+        if not hasattr(ls, '_mllhd_combine') or getattr(ls, 'distance_metric', None) != 'marginal_llhd':
+            raise ValueError("shift_marginal needs the dqdt_radial loss with distance_metric marginal_llhd")
+        copies = self.shifted_track_copies(tracks)
+
+        def copy_terms(xx, trk):
+            p = to_phys(xx)
+            pred = self.sim_strategy.predict(p, trk, self.sim_track_fields, rngkey)
+            return ls._mllhd_copy_terms(p, pred, target_data)
+
+        def combine(xx, terms):
+            return ls._mllhd_combine(to_phys(xx), terms, self._smix_logw, target_data, None)
+
+        terms = [jax.lax.stop_gradient(copy_terms(x, trk)) for trk in copies]
+        if not with_grad:
+            loss, aux = combine(x, terms)
+            return loss, None, aux
+        loss, vjp_c, aux = jax.vjp(combine, x, terms, has_aux=True)
+        g_x, g_terms = vjp_c(jnp.ones_like(loss))
+        grads = g_x
+        for k, trk in enumerate(copies):
+            _, vjp_k = jax.vjp(lambda xx, trk=trk: copy_terms(xx, trk), x)
+            (g_k,) = vjp_k(g_terms[k])
+            grads = jax.tree_util.tree_map(jnp.add, grads, g_k)
+            del vjp_k
+        return loss, grads, aux
+
     def batch_track_offsets(self, i):
         return jnp.asarray(self._toff[self._toff_batch_idx[i]], dtype=jnp.float32)
 
@@ -924,6 +1022,12 @@ class ParamFitter:
                 prediction = self._predict(physical_params, tracks, rngkey, offs)
                 return self.loss_strategy.compute(physical_params, prediction, target_data)
 
+            if self.shift_marginal is not None:
+                if with_hess:
+                    raise ValueError("with_hess is not available with shift_marginal")
+                loss_val, grads, aux = self._mixture_value_and_grad(
+                    self.current_params, self._apply_linked_diffusion, tracks, rngkey, target_data, with_grad)
+                return loss_val, grads, aux, hess, aux_hess
             if with_grad and track_offsets is not None:
                 (loss_val, aux), (grads, self.last_track_offset_grad) = value_and_grad(loss_wrapper, argnums=(0, 1), has_aux=True)(self.current_params, track_offsets)
             elif with_loss and with_grad:
@@ -952,6 +1056,13 @@ class ParamFitter:
                 physical_params = self._apply_linked_diffusion(physical_params)
                 prediction = self._predict(physical_params, tracks, rngkey, offs)
                 return self.loss_strategy.compute(physical_params, prediction, target_data)
+
+            if self.shift_marginal is not None:
+                if with_hess:
+                    raise ValueError("with_hess is not available with shift_marginal")
+                loss_val, grads, aux = self._mixture_value_and_grad(
+                    self.norm_params, self._norm_to_phys, tracks, rngkey, target_data, with_grad)
+                return loss_val, grads, aux, hess, aux_hess
 
             # Differentiate with respect to norm_params (and the track offsets, if given)
             if with_grad and track_offsets is not None:

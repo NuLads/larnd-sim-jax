@@ -243,6 +243,7 @@ def main(config):
                                 sz_mini_bt=config.sz_mini_bt, shuffle_bt=config.shuffle_bt, shuffle_seed=config.shuffle_seed, target_noise_seed=config.target_noise_seed,
                                 track_offset=config.track_offset, track_offset_lr=config.track_offset_lr,
                                 track_offset_prior=config.track_offset_prior, track_offset_prefit_epochs=config.track_offset_prefit_epochs,
+                                shift_marginal=config.shift_marginal, shift_marginal_sigma=config.shift_marginal_sigma,
                                 resume_from=config.resume_from)
     elif config.fit_type == "scan":
         param_fit = LikelihoodProfiler(relevant_params=param_list,
@@ -398,6 +399,11 @@ if __name__ == '__main__':
                         help="Per-track Adam step size for the offsets [cm], scaled by the main LR schedule shape")
     parser.add_argument("--track_offset_prior", dest="track_offset_prior", default=0.05, type=float,
                         help="Gaussian prior width of each offset component [cm], on the NLL scale")
+    parser.add_argument("--shift_marginal", dest="shift_marginal", default=None, choices=["perp3", "2d4", "2d5"],
+                        help="Fix 2: marginalise the marginal LLHD over fixed sideways (pixel-plane) shifts of every "
+                             "track (quadrature rule; no position is fitted). Costs one simulation per copy.")
+    parser.add_argument("--shift_marginal_sigma", dest="shift_marginal_sigma", default=0.04, type=float,
+                        help="Width [cm] of the Gaussian position error per component for --shift_marginal.")
     parser.add_argument("--track_offset_prefit_epochs", dest="track_offset_prefit_epochs", default=0, type=int,
                         help="Offset-only passes over all batches at the initial parameters before the fit")
     parser.add_argument("--vary-init", dest="vary_init", default=False, action="store_true",

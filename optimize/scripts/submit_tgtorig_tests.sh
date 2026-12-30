@@ -207,6 +207,13 @@ for arm in "${ARMS[@]}"; do
                     fit4 toff4pB29 A11-B29-C2-D10 RUN_TAG=_to "$TOFF"
                     fit4 toff4pB14 A11-B14-C2-D10 RUN_TAG=_to "$TOFF"
                     fit4 toff4pB1  A11-B1-C2-D10  RUN_TAG=_tof USE_DENSITY_OVERRIDE=1 "$TOFF" ;;
+        # mix4p (fix 2): no position fitted; the marginal LLHD is averaged over fixed sideways shifts of
+        # every track (quadrature rule MIX_RULE, Gaussian width MIX_SIGMA cm; B29 - B25 per-track shift
+        # rms 0.036 cm across, 0.030 cm along the track). One simulation per copy: ~K x slower.
+        mix4p)      MIX="EXTRA_FIT_ARGS=--shift_marginal ${MIX_RULE:-2d4} --shift_marginal_sigma ${MIX_SIGMA:-0.033}"
+                    fit4 mix4pB29 A11-B29-C2-D10 RUN_TAG=_mx "$MIX"
+                    fit4 mix4pB14 A11-B14-C2-D10 RUN_TAG=_mx "$MIX"
+                    fit4 mix4pB1  A11-B1-C2-D10  RUN_TAG=_mxf USE_DENSITY_OVERRIDE=1 "$MIX" ;;
         tns4p)      for k in 1 2 3 4; do
                         fit4s "tns${k}c" A11-B1-C2-D10  1 RUN_TAG=_c${k}n TGT_NOISE_SEED_OVERRIDE=$k D10_ALPHA_MODE_OVERRIDE=off
                         fit4s "tns${k}f" A11-B1-C2-D10  1 RUN_TAG=_f${k}n TGT_NOISE_SEED_OVERRIDE=$k USE_DENSITY_OVERRIDE=1

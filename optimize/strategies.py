@@ -1488,6 +1488,12 @@ class DQDtRadialLossStrategy(LossStrategy):
         Optional log-α² Gaussian prior with width per_track_scale_prior_log_sigma
         limits how much scale info α can absorb.
         """
+        t = self._mllhd_copy_terms(params, prediction, target)
+        return self._mllhd_combine(params, [t], None, target, prediction)
+
+    def _mllhd_copy_terms(self, params, prediction, target):
+        """Simulation-dependent part of the marginal LLHD for one prediction: per target hit
+        log Σ_{pixel, slot} P·N(Q) (unnormalised) and log N_total, plus this copy's per-track α."""
         assert 'adcs_distrib' in prediction and 'hit_prob' in prediction, (
             "distance_metric='marginal_llhd' requires --probabilistic_sim."
         )
@@ -1546,6 +1552,66 @@ class DQDtRadialLossStrategy(LossStrategy):
             log_p_all = log_p_all + jax.nn.log_sigmoid((Q_grid - q_min) / self.marginal_llhd_q_min_soft_ke)
             w_tgt_llhd = w_tgt * (Q_tgt_h >= q_min).astype(w_tgt.dtype)
 
+        # Normalization: E[N_hits_sim] = Σ_{pixel, slot, tick} P · valid_pixel.
+        # Use logsumexp for numerical stability across the (Npix·Nhits·Nticks) grid.
+        log_p_masked = log_p_all + log_valid[:, None, None]
+        log_N_total = jax.scipy.special.logsumexp(log_p_masked.reshape(-1))
+
+        # Gather log P and Q at target ticks. Shape: (Npix, Nhits, N_tgt).
+        log_p_at_ticks = jnp.take(log_p_all, tick_tgt_clip, axis=2)
+        Q_at_ticks = jnp.take(Q_grid, tick_tgt_clip, axis=2)
+
+        # Broadcast mask over the target-hit axis.
+        log_mask = log_valid[:, None, None]  # (Npix, 1, 1)
+
+        # Density at (t_i, Q_i): log P + log Gaussian(Q_i; Q_grid, σ_Q).
+        if self.marginal_llhd_include_Q:
+            sigma_Q = self.marginal_llhd_sigma_Q_ke
+            log_norm_Q = -0.5 * jnp.log(2.0 * jnp.pi) - jnp.log(sigma_Q)
+            Q_i = Q_tgt_h[None, None, :]                                # (1, 1, N_tgt)
+            log_gauss = -0.5 * ((Q_i - Q_at_ticks) / sigma_Q) ** 2 + log_norm_Q
+            log_p_joint = log_p_at_ticks + log_gauss + log_mask         # (Npix, Nhits, N_tgt)
+        else:
+            # Marginal-tick LLHD: sum P over slots to get P(t_i | pixel),
+            # then sum over pixels to get p_sim(t_i). No Q axis.
+            log_p_joint = log_p_at_ticks + log_mask
+
+        # logsumexp over (pixel, slot) → log-density per target hit.
+        log_sum_per_hit = jax.scipy.special.logsumexp(
+            log_p_joint.reshape(-1, log_p_joint.shape[-1]), axis=0
+        )                                                                # (N_tgt,)
+
+        return {'log_sum_per_hit': log_sum_per_hit, 'log_N_total': log_N_total,
+                'alpha_track': alpha_track, 'w_track': w_track, 'frac_alpha_clipped': frac_alpha_clipped}
+
+    def _mllhd_combine(self, params, terms, log_w, target, prediction=None):
+        """Combine per-copy terms into the marginal LLHD. With one copy (log_w None) this is the
+        plain marginal LLHD. With K copies (sideways-shift marginalisation, log_w = log quadrature
+        weights) the sim density is the weighted mixture of the copies:
+            p(t_i, Q_i) = Σ_k w_k S_k(t_i, Q_i) / Σ_k w_k N_k
+        α prior and α diagnostics are the weighted means over copies (diagnostics: copy 0).
+        The slope penalty needs a single prediction and is not available with K > 1."""
+        Q_tgt_h = adc2charge(target['adcs'], params)
+        w_tgt = (target['event'] >= 0).astype(Q_tgt_h.dtype)
+        q_min = self.marginal_llhd_q_min_ke
+        w_tgt_llhd = w_tgt
+        if q_min > 0:
+            w_tgt_llhd = w_tgt * (Q_tgt_h >= q_min).astype(w_tgt.dtype)
+        if len(terms) == 1 and log_w is None:
+            log_sum_per_hit = terms[0]['log_sum_per_hit']
+            log_N_total = terms[0]['log_N_total']
+            wk = jnp.ones((1,), dtype=Q_tgt_h.dtype)
+        else:
+            log_w = jnp.asarray(log_w, dtype=Q_tgt_h.dtype)
+            log_sum_per_hit = jax.scipy.special.logsumexp(
+                jnp.stack([t['log_sum_per_hit'] for t in terms]) + log_w[:, None], axis=0)
+            log_N_total = jax.scipy.special.logsumexp(
+                jnp.stack([t['log_N_total'] for t in terms]) + log_w)
+            wk = jnp.exp(log_w) / jnp.sum(jnp.exp(log_w))
+        alpha_track, w_track = terms[0]['alpha_track'], terms[0]['w_track']
+        frac_alpha_clipped = sum(wk[k] * terms[k]['frac_alpha_clipped'] for k in range(len(terms)))
+        log_p_per_hit = log_sum_per_hit - log_N_total
+
         # -----------------------------------------------------------
         # Hits-per-pixel diagnostic (informational; not part of loss).
         # For the full-LLHD D2 path, each target hit occupies a slot
@@ -1576,36 +1642,6 @@ class DQDtRadialLossStrategy(LossStrategy):
             / (jnp.sum(sorted_w) + 1e-30)
         )
 
-        # Normalization: E[N_hits_sim] = Σ_{pixel, slot, tick} P · valid_pixel.
-        # Use logsumexp for numerical stability across the (Npix·Nhits·Nticks) grid.
-        log_p_masked = log_p_all + log_valid[:, None, None]
-        log_N_total = jax.scipy.special.logsumexp(log_p_masked.reshape(-1))
-
-        # Gather log P and Q at target ticks. Shape: (Npix, Nhits, N_tgt).
-        log_p_at_ticks = jnp.take(log_p_all, tick_tgt_clip, axis=2)
-        Q_at_ticks = jnp.take(Q_grid, tick_tgt_clip, axis=2)
-
-        # Broadcast mask over the target-hit axis.
-        log_mask = log_valid[:, None, None]  # (Npix, 1, 1)
-
-        # Density at (t_i, Q_i): log P + log Gaussian(Q_i; Q_grid, σ_Q).
-        if self.marginal_llhd_include_Q:
-            sigma_Q = self.marginal_llhd_sigma_Q_ke
-            log_norm_Q = -0.5 * jnp.log(2.0 * jnp.pi) - jnp.log(sigma_Q)
-            Q_i = Q_tgt_h[None, None, :]                                # (1, 1, N_tgt)
-            log_gauss = -0.5 * ((Q_i - Q_at_ticks) / sigma_Q) ** 2 + log_norm_Q
-            log_p_joint = log_p_at_ticks + log_gauss + log_mask         # (Npix, Nhits, N_tgt)
-        else:
-            # Marginal-tick LLHD: sum P over slots to get P(t_i | pixel),
-            # then sum over pixels to get p_sim(t_i). No Q axis.
-            log_p_joint = log_p_at_ticks + log_mask
-
-        # logsumexp over (pixel, slot) → log-density per target hit.
-        log_sum_per_hit = jax.scipy.special.logsumexp(
-            log_p_joint.reshape(-1, log_p_joint.shape[-1]), axis=0
-        )                                                                # (N_tgt,)
-        log_p_per_hit = log_sum_per_hit - log_N_total
-
         # Floor to avoid -inf on target hits sim assigns near-zero density.
         log_eps = jnp.log(self.marginal_llhd_eps)
         log_p_per_hit_floored = jnp.maximum(log_p_per_hit, log_eps)
@@ -1621,10 +1657,12 @@ class DQDtRadialLossStrategy(LossStrategy):
         # Optional soft Gaussian prior on log α (same form as the MMD path).
         prior_sigma = self.per_track_scale_prior_log_sigma
         if self.per_track_scale_mode != "off" and prior_sigma is not None and prior_sigma > 0:
-            log_alpha = jnp.log(jnp.clip(alpha_track, 1e-12, None))
-            prior_num = jnp.sum(w_track * log_alpha * log_alpha)
-            prior_den = jnp.sum(w_track) + 1e-30
-            prior_term = 0.5 * prior_num / (prior_den * prior_sigma * prior_sigma)
+            prior_term = 0.0
+            for k, t in enumerate(terms):
+                log_alpha = jnp.log(jnp.clip(t['alpha_track'], 1e-12, None))
+                prior_num = jnp.sum(t['w_track'] * log_alpha * log_alpha)
+                prior_den = jnp.sum(t['w_track']) + 1e-30
+                prior_term = prior_term + wk[k] * 0.5 * prior_num / (prior_den * prior_sigma * prior_sigma)
             loss = loss + prior_term
         else:
             prior_term = jnp.zeros_like(loss)
@@ -1634,6 +1672,8 @@ class DQDtRadialLossStrategy(LossStrategy):
         # Fully α-orthogonal by construction (see _per_track_logQ_slope
         # docstring) so it stacks cleanly on top of the ΣQ profile.
         if self.slope_penalty_weight > 0 or self.slope_penalty_diag:
+            if prediction is None:
+                raise ValueError("slope penalty is not available with sideways-shift marginalisation")
             slope_term, slope_aux = self._slope_penalty(params, prediction, target)
             # Only fold into the loss when the weight is nonzero; a diag-only
             # dry-run computes the stats but leaves gradients untouched.
