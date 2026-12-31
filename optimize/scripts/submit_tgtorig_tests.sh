@@ -216,6 +216,13 @@ for arm in "${ARMS[@]}"; do
                     fit4 mix4pB14 A11-B14-C2-D10 RUN_TAG=_mx SBATCH_TIMELIMIT=2-00:00:00 "$MIX"
                     fit4 mix4pB1  A11-B1-C2-D10  RUN_TAG=_mxf SBATCH_TIMELIMIT=2-00:00:00 USE_DENSITY_OVERRIDE=1 "$MIX" ;;
         # toff4pt / toffvalt: fix 1 with a tighter offset prior (TOFF_PRIOR cm, default 0.025; toff4p used 0.05).
+        # Slice-sum loss (per-track 2 µs drift-slice charge sums, blind to sideways position):
+        # B14, flow on truth α on, and the α-off benchmarks (exact closure, flow on truth).
+        ss4p)       SS=(D10_METRIC_OVERRIDE=slice_sum D10_TBIN_OVERRIDE=${SS_TBIN:-20})
+                    fit4 ss4pB14  A11-B14-C2-D10 RUN_TAG=_ss    "${SS[@]}"
+                    fit4 ss4pf    A11-B1-C2-D10  RUN_TAG=_ssf   "${SS[@]}" USE_DENSITY_OVERRIDE=1
+                    fit4 ss4pfa1  A11-B1-C2-D10  RUN_TAG=_ssfa1 "${SS[@]}" USE_DENSITY_OVERRIDE=1 D10_ALPHA_MODE_OVERRIDE=off
+                    fit4 ss4pca1  A11-B1-C2-D10  RUN_TAG=_ssca1 "${SS[@]}" D10_ALPHA_MODE_OVERRIDE=off ;;
         toff4pt)    TOFF="EXTRA_FIT_ARGS=--track_offset --track_offset_prior ${TOFF_PRIOR:-0.025} --track_offset_prefit_epochs 10"
                     fit4 toffpB29 A11-B29-C2-D10 RUN_TAG=_tp25 "$TOFF"
                     fit4 toffpB14 A11-B14-C2-D10 RUN_TAG=_tp25 "$TOFF"

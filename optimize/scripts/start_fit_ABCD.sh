@@ -547,8 +547,14 @@ elif [ "$CONF_D" == "D10" ]; then
     D10_ALPHA_PRIOR="${D10_ALPHA_PRIOR_OVERRIDE:-$D10_ALPHA_PRIOR}"
     #   D10_METRIC  "marginal_llhd" (L_joint, default) | "marginal_llhd_prod" (L_prod)
     D10_METRIC="${D10_METRIC_OVERRIDE:-marginal_llhd}"
+    #   "slice_sum": per-track drift-slice charge sums, D10_TBIN_OVERRIDE ticks per slice (default 20)
+    D10_TBIN="${D10_TBIN_OVERRIDE:-20}"
+    _TBIN_KW=""
     if [ "$D10_METRIC" = "marginal_llhd_prod" ]; then
         _METRIC_TAG="mllhdP"
+    elif [ "$D10_METRIC" = "slice_sum" ]; then
+        _METRIC_TAG="ss${D10_TBIN}"
+        _TBIN_KW="\"t_bin_width\": ${D10_TBIN}, "
     else
         _METRIC_TAG="mllhd"
     fi
@@ -618,7 +624,7 @@ elif [ "$CONF_D" == "D10" ]; then
     PROB_FLAG="--probabilistic_sim"
     D_LABEL="prob_${_METRIC_TAG}_${_Q_TAG}_sQ${_SQ_TAG}_${_AT_TAG}${_SP_TAG}"
     LOSS=dqdt_radial
-    LOSS_KW="{\"distance_metric\": \"${D10_METRIC}\", \"marginal_llhd_include_Q\": ${D10_INCLUDE_Q}, \"marginal_llhd_sigma_Q_ke\": ${D10_SIGMA_Q}, \"marginal_llhd_q_min_ke\": ${D10_QMIN}, \"marginal_llhd_eps\": 1e-10, \"per_track_scale_mode\": \"${D10_ALPHA_MODE}\", \"per_track_scale_prior_log_sigma\": ${_PRIOR_JSON}, \"slope_penalty_weight\": ${SLOPE_PENALTY_WEIGHT}, \"slope_penalty_sigma\": ${SLOPE_PENALTY_SIGMA}, \"slope_penalty_diag\": ${SLOPE_PENALTY_DIAG}, \"slope_penalty_kind\": \"${SLOPE_PENALTY_KIND}\", \"slope_penalty_tick_min\": ${SLOPE_PENALTY_TICK_MIN}}"
+    LOSS_KW="{${_TBIN_KW}\"distance_metric\": \"${D10_METRIC}\", \"marginal_llhd_include_Q\": ${D10_INCLUDE_Q}, \"marginal_llhd_sigma_Q_ke\": ${D10_SIGMA_Q}, \"marginal_llhd_q_min_ke\": ${D10_QMIN}, \"marginal_llhd_eps\": 1e-10, \"per_track_scale_mode\": \"${D10_ALPHA_MODE}\", \"per_track_scale_prior_log_sigma\": ${_PRIOR_JSON}, \"slope_penalty_weight\": ${SLOPE_PENALTY_WEIGHT}, \"slope_penalty_sigma\": ${SLOPE_PENALTY_SIGMA}, \"slope_penalty_diag\": ${SLOPE_PENALTY_DIAG}, \"slope_penalty_kind\": \"${SLOPE_PENALTY_KIND}\", \"slope_penalty_tick_min\": ${SLOPE_PENALTY_TICK_MIN}}"
 elif [ "$CONF_D" == "D11" ]; then
     # D5 (stochastic sim + 2-D MMD on (Q_hit, tick_hit)) + D7-style per-track
     # ΣQ nuisance. No probabilistic collapse — the cheapest MMD path plus α.

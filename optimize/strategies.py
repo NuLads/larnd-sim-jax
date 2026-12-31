@@ -1946,6 +1946,123 @@ class DQDtRadialLossStrategy(LossStrategy):
         }
         return loss, aux
 
+    def _compute_loss_slice_sum(self, params, prediction, target):
+        """Per-track drift-slice charge sums: a sideways-position-blind alternative to marginal_llhd.
+
+        Slice = (track, drift-tick bin of width t_bin_width). For each slice compare the
+        target's summed hit charge with the sim's expected summed charge (after the per-track
+        α, same closed form and prior as marginal_llhd):
+            loss = Σ_slices 0.5 (Q_tgt − α Q_sim)² / Var  /  N_target_hits  + α prior
+        A sideways shift of the track moves charge between neighbouring pixels at the same
+        drift time, which leaves the slice sum unchanged except for hits lost or gained at the
+        discriminator threshold. Pixel coordinates are not used at all.
+
+        Var (stop_gradient, so it acts as fixed weights, no log-det term):
+            α² Σ_{pixel, slot} [Σ_bin Q² p − (Σ_bin Q p)²]      (hit / no-hit in the bin)
+          + σ_Q² · E[N hits in the slice]                       (per-hit charge noise, σ_Q
+                                                                 = marginal_llhd_sigma_Q_ke)
+          + sigma_floor_ke²
+        Normalised by the number of target hits so the α prior keeps the same relative weight
+        as in marginal_llhd.
+        """
+        assert 'adcs_distrib' in prediction and 'hit_prob' in prediction, (
+            "distance_metric='slice_sum' requires --probabilistic_sim."
+        )
+        W = self.t_bin_width
+        n_tracks = self.max_tracks_stochastic
+
+        Q_v = adc2charge(prediction['adcs_distrib'], params)                 # (Npix, Nhits, Nticks)
+        valid_pixel = (prediction['unique_pixels'] >= 0).astype(Q_v.dtype)  # (Npix,)
+        p_v = jnp.exp(jnp.maximum(prediction['hit_prob'], self.marginal_llhd_min_log_prob))
+        p_v = p_v * valid_pixel[:, None, None]
+        Npix, Nhits, Nticks = Q_v.shape
+        nb = int((Nticks + W - 1) // W)
+        pad = nb * W - Nticks
+        def to_bins(a):                                                      # (Npix, Nhits, nb)
+            a = jnp.pad(a, ((0, 0), (0, 0), (0, pad)))
+            return jnp.sum(a.reshape(Npix, Nhits, nb, W), axis=-1)
+        B = to_bins(Q_v * p_v)                                               # E[Q] per slot and bin
+        A = to_bins(Q_v * Q_v * p_v)
+        N = to_bins(p_v)                                                     # E[N hits]
+        var_bern_pix = jnp.sum(jnp.maximum(A - B * B, 0.0), axis=1)         # (Npix, nb)
+        EQ_pix = jnp.sum(B, axis=1)
+        N_pix = jnp.sum(N, axis=1)
+
+        event_pix = jnp.clip(prediction['event'].astype(jnp.int32), 0, n_tracks - 1)
+        Q_sim = jax.ops.segment_sum(EQ_pix, event_pix, num_segments=n_tracks)        # (n_tracks, nb)
+        var_bern = jax.ops.segment_sum(var_bern_pix, event_pix, num_segments=n_tracks)
+        N_sim = jax.ops.segment_sum(N_pix, event_pix, num_segments=n_tracks)
+
+        # Target slices.
+        Q_tgt_h = adc2charge(target['adcs'], params)
+        w_tgt = (target['event'] >= 0).astype(Q_tgt_h.dtype)
+        event_tgt_h = jnp.clip(target['event'].astype(jnp.int32), 0, n_tracks - 1)
+        bin_tgt_h = jnp.clip(target['ticks'].astype(jnp.int32) // W, 0, nb - 1)
+        Q_tgt = jax.ops.segment_sum(Q_tgt_h * w_tgt, event_tgt_h * nb + bin_tgt_h,
+                                    num_segments=n_tracks * nb).reshape(n_tracks, nb)
+
+        # Per-track α (same closed form as marginal_llhd: ΣQ_tgt / ΣQ_sim per event).
+        if self.per_track_scale_mode != "off":
+            _, alpha_track, w_track, frac_alpha_clipped = self._per_track_alpha(
+                jnp.sum(EQ_pix, axis=1), valid_pixel, prediction['event'],
+                Q_tgt_h, w_tgt, target['event'],
+            )
+        else:
+            alpha_track = jnp.ones((n_tracks,), dtype=Q_tgt_h.dtype)
+            w_track = jnp.zeros_like(alpha_track)
+            frac_alpha_clipped = jnp.zeros((), dtype=Q_tgt_h.dtype)
+        Q_pred = alpha_track[:, None] * Q_sim
+
+        sigma_Q = self.marginal_llhd_sigma_Q_ke
+        var = jax.lax.stop_gradient(alpha_track[:, None] ** 2 * var_bern
+                                    + sigma_Q * sigma_Q * N_sim) + self.sigma_floor_ke ** 2
+        populated = ((Q_tgt > 0) | (Q_pred > 0.1)).astype(Q_pred.dtype)
+        chi2 = 0.5 * (Q_tgt - Q_pred) ** 2 / var
+        W_tgt = jnp.sum(w_tgt) + 1e-30
+        data_term = jnp.sum(populated * chi2) / W_tgt
+        loss = data_term
+
+        prior_sigma = self.per_track_scale_prior_log_sigma
+        if self.per_track_scale_mode != "off" and prior_sigma is not None and prior_sigma > 0:
+            log_alpha = jnp.log(jnp.clip(alpha_track, 1e-12, None))
+            prior_term = 0.5 * jnp.sum(w_track * log_alpha * log_alpha) / (
+                (jnp.sum(w_track) + 1e-30) * prior_sigma * prior_sigma)
+            loss = loss + prior_term
+        else:
+            prior_term = jnp.zeros_like(loss)
+
+        w_track_safe = jnp.sum(w_track) + 1e-30
+        log_alpha_diag = jnp.log(jnp.clip(alpha_track, 1e-12, None))
+        mean_log_alpha = jnp.sum(w_track * log_alpha_diag) / w_track_safe
+        var_log_alpha = jnp.sum(w_track * (log_alpha_diag - mean_log_alpha) ** 2) / w_track_safe
+        n_pop = jnp.sum(populated) + 1e-30
+        zero = jnp.zeros_like(loss)
+        aux = {
+            'marginal_llhd_loss': loss, 'mmd_loss': loss, 'mmd_only': data_term,
+            'moment_match_term': zero, 'alpha_prior_term': prior_term,
+            'slope_penalty': zero, 'mean_slope_sim': zero, 'mean_slope_tgt': zero,
+            'mean_slope_resid': zero, 'std_slope_resid': zero, 'frac_tracks_good': zero,
+            'mean_log_p': -data_term, 'frac_underflow': zero,
+            'log_N_total': jnp.log(jnp.sum(N_sim) + 1e-30), 'n_pred_hits': jnp.sum(N_sim),
+            'n_tgt_hits': W_tgt,
+            'sum_Q_pred': jnp.sum(populated * Q_pred), 'sum_Q_tgt': jnp.sum(Q_tgt),
+            'max_hits_per_pixel': zero, 'frac_hits_over_slot_cap': zero,
+            'slot_cap': jnp.asarray(params.MAX_ADC_VALUES, dtype=loss.dtype),
+            'mean_log_alpha_track': mean_log_alpha,
+            'std_log_alpha_track': jnp.sqrt(jnp.maximum(var_log_alpha, 0.0)),
+            'frac_alpha_clipped': frac_alpha_clipped,
+            'n_bins_populated': jnp.sum(populated),
+            'mean_mu_pred': jnp.sum(populated * Q_pred) / n_pop,
+            'mean_Q_tgt': jnp.sum(Q_tgt) / n_pop,
+            'chi2_total': jnp.sum(populated * chi2), 'logdet_total': zero,
+            'nll_total': jnp.sum(populated * chi2),
+            'sum_V_pred_wQ': zero, 'sum_V_tgt_wQ': zero,
+            'mean_sigma2_Q': jnp.sum(populated * var) / n_pop, 'mean_sigma2_V': zero,
+            'mean_rho': zero, 'mean_abs_rho': zero,
+            'sum_Q_pred_prethresh': jnp.sum(Q_sim), 'mean_pass_frac': jnp.asarray(1.0),
+        }
+        return loss, aux
+
     def compute(self, params, prediction, target):
         # Dispatch on sim output type.
         # Probabilistic sim -> (Npix, Nvalues, Nticks) distribution; moment collapse + delta method.
@@ -1960,6 +2077,8 @@ class DQDtRadialLossStrategy(LossStrategy):
             return self._compute_loss_marginal_llhd(params, prediction, target)
         if self.distance_metric == "marginal_llhd_prod":
             return self._compute_loss_marginal_llhd_prod(params, prediction, target)
+        if self.distance_metric == "slice_sum":
+            return self._compute_loss_slice_sum(params, prediction, target)
 
         if is_probabilistic:
             (Q_pred, V_pred, Var_Q, Var_V, Cov_QV,
