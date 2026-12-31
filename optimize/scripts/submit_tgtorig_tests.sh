@@ -210,10 +210,22 @@ for arm in "${ARMS[@]}"; do
         # mix4p (fix 2): no position fitted; the marginal LLHD is averaged over fixed sideways shifts of
         # every track (quadrature rule MIX_RULE, Gaussian width MIX_SIGMA cm; B29 - B25 per-track shift
         # rms 0.036 cm across, 0.030 cm along the track). One simulation per copy: ~K x slower.
+        # 2d4 runs ~10.5 s/it in the first pass (targets built) and ~8.5 s/it after: ~24.5 h, so 48 h limit.
         mix4p)      MIX="EXTRA_FIT_ARGS=--shift_marginal ${MIX_RULE:-2d4} --shift_marginal_sigma ${MIX_SIGMA:-0.033}"
-                    fit4 mix4pB29 A11-B29-C2-D10 RUN_TAG=_mx "$MIX"
-                    fit4 mix4pB14 A11-B14-C2-D10 RUN_TAG=_mx "$MIX"
-                    fit4 mix4pB1  A11-B1-C2-D10  RUN_TAG=_mxf USE_DENSITY_OVERRIDE=1 "$MIX" ;;
+                    fit4 mix4pB29 A11-B29-C2-D10 RUN_TAG=_mx SBATCH_TIMELIMIT=2-00:00:00 "$MIX"
+                    fit4 mix4pB14 A11-B14-C2-D10 RUN_TAG=_mx SBATCH_TIMELIMIT=2-00:00:00 "$MIX"
+                    fit4 mix4pB1  A11-B1-C2-D10  RUN_TAG=_mxf SBATCH_TIMELIMIT=2-00:00:00 USE_DENSITY_OVERRIDE=1 "$MIX" ;;
+        # toff4pt / toffvalt: fix 1 with a tighter offset prior (TOFF_PRIOR cm, default 0.025; toff4p used 0.05).
+        toff4pt)    TOFF="EXTRA_FIT_ARGS=--track_offset --track_offset_prior ${TOFF_PRIOR:-0.025} --track_offset_prefit_epochs 10"
+                    fit4 toffpB29 A11-B29-C2-D10 RUN_TAG=_tp25 "$TOFF"
+                    fit4 toffpB14 A11-B14-C2-D10 RUN_TAG=_tp25 "$TOFF"
+                    fit4 toffpB1  A11-B1-C2-D10  RUN_TAG=_tpf25 USE_DENSITY_OVERRIDE=1 "$TOFF" ;;
+        toffvalt)   for b in B29 B25 B14 B1; do
+                        dens=(); [ "$b" = B1 ] && dens=(USE_DENSITY_OVERRIDE=1)
+                        fit4s "toffvp${b}" "A11-${b}-C2-D10" 1 RUN_TAG=_tv25 TEST_NAME_OVERRIDE=toffval NPAR_TAG=1par \
+                            PARAMS_OVERRIDE=optimize/scripts/param_list_A2-B5-C2-D10_1par_lt.yaml ITERATIONS_OVERRIDE=400 "${dens[@]}" \
+                            "EXTRA_FIT_ARGS=--set_target_vals lifetime ${LT_TRUTH[1]} --set_init_params lifetime ${LT_TRUTH[1]} --track_offset --track_offset_prior ${TOFF_PRIOR:-0.025} --track_offset_prefit_epochs 10"
+                    done ;;
         tns4p)      for k in 1 2 3 4; do
                         fit4s "tns${k}c" A11-B1-C2-D10  1 RUN_TAG=_c${k}n TGT_NOISE_SEED_OVERRIDE=$k D10_ALPHA_MODE_OVERRIDE=off
                         fit4s "tns${k}f" A11-B1-C2-D10  1 RUN_TAG=_f${k}n TGT_NOISE_SEED_OVERRIDE=$k USE_DENSITY_OVERRIDE=1
