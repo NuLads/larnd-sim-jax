@@ -305,6 +305,7 @@ def main(config):
     elif config.fit_type == "chargedrift":
         param_fit = ChargeDriftDiagnostic(relevant_params=param_list, set_init_params=config.set_init_params,
                                 inv_lifetime_shifts=config.diag_inv_lifetime_shifts,
+                                param_shifts=config.diag_param_shifts,
                                 sim_track_fields=sim_track_fields, tgt_track_fields=tgt_track_fields,
                                 detector_props=config.detector_props, pixel_layouts=config.pixel_layouts,
                                 readout_noise_target=(not config.no_noise) and (not config.no_noise_target),
@@ -484,6 +485,9 @@ if __name__ == '__main__':
     parser.add_argument('--diag_inv_lifetime_shifts', type=lambda v: [float(x) for x in v.split(',')], default=[0.0],
                         help='chargedrift: comma-separated 1/lifetime shifts (1/us) at which to evaluate the sim, '
                              'e.g. "0,-1.9e-5,4.0e-5" (0 = truth)')
+    parser.add_argument('--diag_param_shifts', type=lambda v: [(x.split(':')[0], float(x.split(':')[1])) for x in v.split(',') if x],
+                        default=[], help='chargedrift: comma-separated relative parameter shifts name:rel, e.g. '
+                                         '"Ab:0.01,Ab:-0.01,kb:0.02,kb:-0.02" (sims with that parameter x (1 + rel))')
     parser.add_argument('--minimizer_strategy', type=int, choices=[0, 1, 2], default=1, help='Minimizer strategy for Minuit')
     parser.add_argument('--minimizer_tol', type=float, default=1e-4, help='Minimizer tolerance for Minuit')
     parser.add_argument('--separate_fits', default=False, action="store_true", help='Separate fits for each batch')

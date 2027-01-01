@@ -2149,11 +2149,20 @@ class ChargeDriftDiagnostic(ParamFitter):
     With LARND_CD_PIXELS=1 it also stores, per pixel and track, ΣQ and the
     charge-weighted mean tick of the target hits and of the unshifted sim
     (Σ p·Q), for the within-track comparisons (res['pixels']).
+    `param_shifts` [(name, rel), ...] adds sims with one parameter scaled by
+    (1 + rel) (keys "<name><rel:+g>", e.g. "Ab+0.01"), for linear-response
+    (Jacobian) estimates of how a charge mismatch maps onto every fitted
+    parameter. With LARND_CD_SLICE_TICKS=<W> it also stores, per track and
+    per W-tick drift slice: the target ΣQ and hit count (slc_tgt, slcN_tgt),
+    every variant's Σ p·Q (slc_sim_<key>), and for the first variant the
+    expected hit count Σ p (slcN_sim) and the hit/no-hit variance
+    Σ_slot (Σ Q²p − (Σ Qp)²) (slcV_sim), i.e. the slice-sum loss ingredients.
     No gradients; results go to fit_result/<test_name>/chargedrift_<label>.pkl.
     """
 
-    def __init__(self, inv_lifetime_shifts=(0.0,), **kwargs):
+    def __init__(self, inv_lifetime_shifts=(0.0,), param_shifts=(), **kwargs):
         self.inv_lifetime_shifts = [float(s) for s in inv_lifetime_shifts]
+        self.param_shifts = [(str(n), float(r)) for n, r in param_shifts]
         super().__init__(**kwargs)
         if not self.probabilistic_sim:
             raise ValueError("ChargeDriftDiagnostic needs --probabilistic_sim")
@@ -2166,6 +2175,11 @@ class ChargeDriftDiagnostic(ParamFitter):
         for s in self.inv_lifetime_shifts:
             tau = 1.0 / (1.0 / tau0 + s)
             out.append((s, self._apply_linked_diffusion(base.replace(lifetime=tau))))
+        for name, rel in self.param_shifts:
+            if name not in truth:
+                raise ValueError(f"param shift {name}: not a fitted parameter ({sorted(truth)})")
+            prm = self.current_params.replace(**{**truth, name: truth[name] * (1.0 + rel)})
+            out.append((f"{name}{rel:+g}", self._apply_linked_diffusion(prm)))
         return tau0, out
 
     @staticmethod
@@ -2214,6 +2228,20 @@ class ChargeDriftDiagnostic(ParamFitter):
         for s, _ in variants:
             tracks[f'sumQ_sim_{s}'] = []
             tracks[f'tick_sim_{s}'] = []
+        SLT = int(os.environ.get('LARND_CD_SLICE_TICKS', '0'))         # per-track drift slices (0 = off)
+        NBS = -(-4000 // SLT) if SLT > 0 else 0                          # slices cover ticks 0..3999 (later ticks -> last slice)
+        if SLT > 0:
+            for k in ['slc_tgt', 'slcN_tgt', 'slcN_sim', 'slcV_sim'] + [f'slc_sim_{s}' for s, _ in variants]:
+                tracks[k] = []
+
+        def _tbins(a):
+            """Sum the last (tick) axis of a jnp array into NBS slices of SLT ticks."""
+            nt = a.shape[-1]; L = NBS * SLT
+            if nt > L:
+                a = jnp.concatenate([a[..., :L - 1], jnp.sum(a[..., L - 1:], axis=-1, keepdims=True)], axis=-1)
+            else:
+                a = jnp.pad(a, [(0, 0)] * (a.ndim - 1) + [(0, L - nt)])
+            return jnp.sum(a.reshape(a.shape[:-1] + (NBS, SLT)), axis=-1)
         n_tr = self.loss_strategy.max_tracks_stochastic if hasattr(self.loss_strategy, 'max_tracks_stochastic') else 4096
         out = f'fit_result/{self.test_name}/chargedrift_{self.out_label}.pkl'
 
@@ -2256,6 +2284,11 @@ class ChargeDriftDiagnostic(ParamFitter):
             sumQ_tgt_tr = np.bincount(ev_t, weights=Q_t, minlength=n_tr)[:n_tr]
             sumQt_tgt_tr = np.bincount(ev_t, weights=Q_t * tk_t, minlength=n_tr)[:n_tr]
             nhit_tgt_tr = np.bincount(ev_t, minlength=n_tr)[:n_tr]
+            if SLT > 0:
+                sidx = ev_t * NBS + np.minimum(tk_t // SLT, NBS - 1)
+                slc_tgt = np.bincount(sidx, weights=Q_t, minlength=n_tr * NBS)[:n_tr * NBS].reshape(n_tr, NBS)
+                slcN_tgt = np.bincount(sidx, minlength=n_tr * NBS)[:n_tr * NBS].reshape(n_tr, NBS)
+                slc_sim = {}
 
             sim_tr = {}
             for s, prm in variants:
@@ -2283,6 +2316,14 @@ class ChargeDriftDiagnostic(ParamFitter):
                 coarse[f'sumP_{s}'].append(np.bincount(cb_idx, weights=h_p))
                 coarse[f'sumPQa_{s}'].append(np.bincount(cb_idx, weights=h_pqa))
                 sim_tr[s] = (np.asarray(sumQ_sim_tr, dtype=np.float64), np.asarray(sumQt_sim_tr, dtype=np.float64))
+                if SLT > 0:
+                    slc_sim[s] = np.asarray(jax.ops.segment_sum(_tbins(pQ_pix), ev_p, num_segments=n_tr), dtype=np.float32)
+                    if s == variants[0][0]:
+                        Bq = _tbins(pQ); Aq = _tbins(p * Qg * Qg)                    # (Npix, Nhits, NBS)
+                        vb = jnp.sum(jnp.maximum(Aq - Bq * Bq, 0.0), axis=1)       # (Npix, NBS)
+                        slcV_sim = np.asarray(jax.ops.segment_sum(vb, ev_p, num_segments=n_tr), dtype=np.float32)
+                        slcN_sim = np.asarray(jax.ops.segment_sum(_tbins(jnp.sum(p, axis=1)), ev_p, num_segments=n_tr),
+                                              dtype=np.float32)
                 if store_pix and s == variants[0][0]:
                     q_px = np.asarray(jnp.sum(pQ_pix, axis=1), dtype=np.float64)
                     qt_px = np.asarray(jnp.sum(pQ_pix * tick_ax[None, :], axis=1), dtype=np.float64)
@@ -2302,6 +2343,13 @@ class ChargeDriftDiagnostic(ParamFitter):
                 sq, sqt = sim_tr[s]
                 tracks[f'sumQ_sim_{s}'].append(sq[idx])
                 tracks[f'tick_sim_{s}'].append(sqt[idx] / np.maximum(sq[idx], 1e-12))
+                if SLT > 0:
+                    tracks[f'slc_sim_{s}'].append(slc_sim[s][idx])
+            if SLT > 0:
+                tracks['slc_tgt'].append(slc_tgt[idx].astype(np.float32))
+                tracks['slcN_tgt'].append(slcN_tgt[idx].astype(np.float32))
+                tracks['slcN_sim'].append(slcN_sim[idx])
+                tracks['slcV_sim'].append(slcV_sim[idx])
             logger.info(f"batch {i}: {idx.size} tracks, {Q_t.size} target hits, {time() - t0:.2f} s")
 
             if (i + 1) % 25 == 0 or i == len(dataloader_sim) - 1:
@@ -2311,6 +2359,8 @@ class ChargeDriftDiagnostic(ParamFitter):
                        'coarse_ticks': CB,
                        **({'pixels': {k: np.concatenate(v) if v else np.zeros(0) for k, v in pix.items()}} if store_pix else {}),
                        'meta': {'lifetime_truth': tau0, 'inv_lifetime_shifts': self.inv_lifetime_shifts,
+                                'param_shifts': self.param_shifts, 'variant_keys': [s for s, _ in variants],
+                                'slice_ticks': SLT,
                                 't_sampling_us': float(self.current_params.t_sampling), 'n_batches_done': i + 1,
                                 'eval_params': {k: float(getattr(variants[0][1], k)) for k in
                                                 self.relevant_params_list + self.shift_no_fit + list(self.set_params)},

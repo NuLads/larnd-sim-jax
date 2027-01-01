@@ -146,6 +146,13 @@ elif [ "$CONF_A" == "A12" ]; then
     INPUT_FILE_TGT=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_range_0.05cm_match_piecewise_common9k_nocathode_cos0p6.h5
     CHOP_FLAG="--no_chop"
     DX_LABEL="stopp_dx0.01_com9k_nocath_cos0p6"
+# A13: A11 without the tracks that run along a pixel axis (reco-line direction in the pixel plane
+# within 3 deg of y or z, >= 3 pitches long). The line reco snaps those onto pixel-centre lines, where
+# the simulation detects more charge. Built with optimize/scripts/make_axiscut_inputs.py. Pair with B1 / B14 / B25 / B31.
+elif [ "$CONF_A" == "A13" ]; then
+    INPUT_FILE_TGT=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_range_0.05cm_match_piecewise_common9k_nocathode_noaxis3.h5
+    CHOP_FLAG="--no_chop"
+    DX_LABEL="stopp_dx0.01_com9k_nocath_noax3"
 fi
 
 # B: SIM Input File
@@ -392,6 +399,13 @@ elif [ "$CONF_A" == "A11" ]; then
         INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-hybrid_line_drift_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
         USE_DENSITY_FLAG="--use_dedx_density"
         B_LABEL="hline_drift_dEdensity"
+    # B31: B14 moved sideways (pixel plane, perpendicular to the line) by a random offset uniform over one
+    # pixel pitch, so its position within the pixel is uniform like the true tracks
+    # (reco/scripts/make_jitter_line.py, reco/scripts/run_jitter_line_reco.sh).
+    elif [ "$CONF_B" == "B31" ]; then
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_line_d02_jit_seg_step_0.01cm_range_0.05cm_common9k_nocathode.h5
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_line_jit_dEdensity"
     fi
 # A12: the A11 inputs restricted to |cos| < 0.6 (see A12 above).
 elif [ "$CONF_A" == "A12" ]; then
@@ -404,6 +418,27 @@ elif [ "$CONF_A" == "A12" ]; then
         INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-edepsim_lbl_trklen2cm_containment2cm_costheta0.966_max_evt_37815_reco_pos_dE_seg_step_0.01cm_range_0.05cm_common9k_nocathode_cos0p6.h5
         USE_DENSITY_FLAG="--use_dedx_density"
         B_LABEL="reco_line_dEdensity"
+    fi
+fi
+
+# A13: the A11 inputs without the pixel-axis-aligned tracks (see A13 above).
+if [ "$CONF_A" == "A13" ]; then
+    SUF13=_seg_step_0.01cm_range_0.05cm_common9k_nocathode_noaxis3.h5
+    if [ "$CONF_B" == "B1" ]; then
+        INPUT_FILE_SIM=$INPUT_FILE_TGT
+        B_LABEL="closure"
+    elif [ "$CONF_B" == "B14" ]; then
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_line_d02$SUF13
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_line_d02_dEdensity"
+    elif [ "$CONF_B" == "B25" ]; then
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-truth_line_fit$SUF13
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="tline_fit_dEdensity"
+    elif [ "$CONF_B" == "B31" ]; then
+        INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_line_d02_jit$SUF13
+        USE_DENSITY_FLAG="--use_dedx_density"
+        B_LABEL="reco_line_jit_dEdensity"
     fi
 fi
 

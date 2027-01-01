@@ -119,6 +119,17 @@ fit1() {
     log "$arm" "$job" "$cfg seed $sd tau ${LT_TRUTH[$sd]} $*"
 }
 CD_DIAG=" --diag_inv_lifetime_shifts 0,-1.9e-5,4.0e-5"
+# 4-par chargedrift (all four parameters at the target values) on a list of target seeds.
+#     cd4 <arm> <CONFIG> <seeds> "<extra example_run args>" [VAR=value ...]
+cd4() {
+    local arm=$1 cfg=$2 sd=$3 diag=$4; shift 4
+    local job
+    job=$(env -u LABEL_SUFFIX CONFIG="$cfg" FIT_TYPE=chargedrift TEST_NAME_OVERRIDE=chargedrift "EXTRA_FIT_ARGS=${diag# }" "$@" \
+          sbatch --parsable --export=ALL --array="$sd" --exclude=sdfampere031 --job-name="fo_${arm}" \
+                 --output="$RUN_DIR/${arm}-%A_%a.out" optimize/scripts/start_fit_ABCD.sh </dev/null)
+    log "$arm" "$job" "$cfg seeds $sd chargedrift$diag $*"
+}
+LR_SHIFTS=" --diag_inv_lifetime_shifts 0,4.0e-5,-4.0e-5 --diag_param_shifts Ab:0.01,Ab:-0.01,kb:0.02,kb:-0.02,eField:0.005,eField:-0.005"
 CD_ENV=(FIT_TYPE=chargedrift TEST_NAME_OVERRIDE=chargedrift)
 
 for arm in "${ARMS[@]}"; do
@@ -265,6 +276,26 @@ for arm in "${ARMS[@]}"; do
         c6dens4pa1) fit4 c6dens4pa1 A12-B1-C2-D10 RUN_TAG=_c6densa1 USE_DENSITY_OVERRIDE=1 D10_ALPHA_MODE_OVERRIDE=off ;;
         c6seg4p)    fit4 c6seg4p    A12-B8-C2-D10 RUN_TAG=_c6seg ;;
         c6seg4pa1)  fit4 c6seg4pa1  A12-B8-C2-D10 RUN_TAG=_c6sega1 D10_ALPHA_MODE_OVERRIDE=off ;;
+        # ax4p: A13 = A11 without the pixel-axis-aligned tracks (no-fit check: they carry ~60 % of the
+        # reco-part τ bias). B14, the α-on floor reference (flow on truth α on) and the α-off benchmarks.
+        ax4p)       fit4 ax4pB14  A13-B14-C2-D10 RUN_TAG=_ax
+                    fit4 ax4pf    A13-B1-C2-D10  RUN_TAG=_axf   USE_DENSITY_OVERRIDE=1
+                    fit4 ax4pfa1  A13-B1-C2-D10  RUN_TAG=_axfa1 USE_DENSITY_OVERRIDE=1 D10_ALPHA_MODE_OVERRIDE=off
+                    fit4 ax4pca1  A13-B1-C2-D10  RUN_TAG=_axca1 D10_ALPHA_MODE_OVERRIDE=off ;;
+        # jit4p: B31 (B14 moved sideways uniformly over one pixel pitch), with the normal loss and with the
+        # position-blind slice-sum loss (references: ndens4p and ss4pf).
+        jit4p)      fit4 jit4pB31  A11-B31-C2-D10 RUN_TAG=_jt
+                    fit4 jitss4p   A11-B31-C2-D10 RUN_TAG=_jtss D10_METRIC_OVERRIDE=slice_sum D10_TBIN_OVERRIDE=${SS_TBIN:-20} ;;
+        # lrchk: no-fit linear response. B25 (truth fitted line) with ±shifts of every fitted parameter gives
+        # the Jacobian of the per-track drift-slice charges; B14 and B31 at the target give the mismatch.
+        # Per-track slices of 20 ticks (LARND_CD_SLICE_TICKS). LR_SEEDS: target seeds (default 1-25).
+        lrchk)      cd4 lrB25 A11-B25-C2-D10 "${LR_SEEDS:-1-25}" "$LR_SHIFTS" RUN_TAG=_lr LARND_CD_SLICE_TICKS=20
+                    cd4 lrB14 A11-B14-C2-D10 "${LR_SEEDS:-1-25}" " --diag_inv_lifetime_shifts 0" RUN_TAG=_lr LARND_CD_SLICE_TICKS=20
+                    cd4 lrB29 A11-B29-C2-D10 "1-5" " --diag_inv_lifetime_shifts 0" RUN_TAG=_lr LARND_CD_SLICE_TICKS=20
+                    cd4 lrB31 A11-B31-C2-D10 "1-5" " --diag_inv_lifetime_shifts 0" RUN_TAG=_lr LARND_CD_SLICE_TICKS=20 ;;
+        # axcd: the same on A13 (seed 1), to check the cut removes the predicted part.
+        axcd)       cd4 axcdB25 A13-B25-C2-D10 1 "$LR_SHIFTS" RUN_TAG=_lr LARND_CD_SLICE_TICKS=20
+                    cd4 axcdB14 A13-B14-C2-D10 1 " --diag_inv_lifetime_shifts 0" RUN_TAG=_lr LARND_CD_SLICE_TICKS=20 ;;
         *) echo "unknown arm: $arm" >&2; exit 2 ;;
     esac
 done
