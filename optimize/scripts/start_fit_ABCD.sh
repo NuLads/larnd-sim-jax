@@ -424,13 +424,16 @@ fi
 # A13: the A11 inputs without the pixel-axis-aligned tracks (see A13 above).
 if [ "$CONF_A" == "A13" ]; then
     SUF13=_seg_step_0.01cm_range_0.05cm_common9k_nocathode_noaxis3.h5
+    # A13 adds "_noax3" to DX_LABEL, so the B14/B31 labels are shorter than on A11:
+    # the A11 ones give history file names over the 255-character limit.
+    # B14 "reco_d02_dEdensity" matches the 51911707 rerun; B31 is shorter still, so _jtss with seed >= 10 fits.
     if [ "$CONF_B" == "B1" ]; then
         INPUT_FILE_SIM=$INPUT_FILE_TGT
         B_LABEL="closure"
     elif [ "$CONF_B" == "B14" ]; then
         INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_line_d02$SUF13
         USE_DENSITY_FLAG="--use_dedx_density"
-        B_LABEL="reco_line_d02_dEdensity"
+        B_LABEL="reco_d02_dEdensity"
     elif [ "$CONF_B" == "B25" ]; then
         INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-truth_line_fit$SUF13
         USE_DENSITY_FLAG="--use_dedx_density"
@@ -438,7 +441,7 @@ if [ "$CONF_A" == "A13" ]; then
     elif [ "$CONF_B" == "B31" ]; then
         INPUT_FILE_SIM=/sdf/data/neutrino/cyifan/dunend_train_prod/prod_mod0_mpvmpr/production_884072/job_23771825_0000/output_23771825_0000-reco_line_d02_jit$SUF13
         USE_DENSITY_FLAG="--use_dedx_density"
-        B_LABEL="reco_line_jit_dEdensity"
+        B_LABEL="jit_dEdensity"
     fi
 fi
 
@@ -762,6 +765,17 @@ fi
 LABEL="${CONFIG}_${NPAR_TAG}_${B_LABEL}_${DX_LABEL}_${D_LABEL}_tgtsimsd_${SEED_STRATEGY}_${_TGT_TAG}_nneigh${N_NEIGH}_${MODE}_sigL${SIGNAL_LENGTH}_gradclip${MAX_CLIP_NORM_VAL}_bt${BATCH_SIZE}_nbt${MAX_NBATCH}_dtsd${DATA_SEED}_${_OPT_TAG}_${LOSS}_${NORM}_tgtsd${TARGET_SEED}${LABEL_SUFFIX}${RUN_TAG}"
 
 SIF_FILE=/sdf/group/neutrino/pgranger/larnd-sim-jax.sif
+
+# The chain fit saves fit_result/<test>/history_iter<N>_<LABEL>.pkl; a file name over
+# 255 characters crashes the fit at its first save, so stop here instead.
+if [ "${FIT_TYPE:-chain}" = "chain" ]; then
+    _HIST_NAME="history_iter${ITERATIONS}_${LABEL}.pkl"
+    if [ ${#_HIST_NAME} -gt 255 ]; then
+        echo "ERROR: history file name is ${#_HIST_NAME} characters (limit 255): ${_HIST_NAME}" >&2
+        echo "Shorten B_LABEL (or use B_LABEL_OVERRIDE with INPUT_FILE_SIM_OVERRIDE) or RUN_TAG." >&2
+        exit 1
+    fi
+fi
 
 echo "Running Configuration: $CONFIG"
 echo "Target dEdx: use_dedx_density=${TGT_USE_DEDX_DENSITY}, mode=${TGT_DEDX_DENSITY_MODE}  (tag: ${_TGT_TAG})"
